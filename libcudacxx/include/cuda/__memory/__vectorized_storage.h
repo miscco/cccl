@@ -22,6 +22,7 @@
 #endif // no system header
 
 #include <cuda/__cmath/ceil_div.h>
+#include <cuda/__memory/__max_memory_access_width.h>
 #include <cuda/std/__algorithm/max.h>
 #include <cuda/std/__algorithm/min.h>
 #include <cuda/std/__bit/countr.h>
@@ -39,9 +40,6 @@
 #include <cuda/std/__cccl/prologue.h>
 
 _CCCL_BEGIN_NAMESPACE_CUDA
-
-// 32-byte accesses are supported since PTX ISA 9.0, and only for global memory on sm_100 and newer
-inline constexpr size_t __max_memory_access_width = (__cccl_ptx_isa >= 900ULL) ? 32ull : 16ull;
 
 //! Uninitialized storage of `_NumVectors` vectors of `_WordsPerVector` words, aligned for the widest vector access that
 //! evenly divides it, at most to `_MaxMemoryAccessWidth` but at least to `_MinAlignment`
