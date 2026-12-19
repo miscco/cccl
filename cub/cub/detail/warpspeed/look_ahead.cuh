@@ -298,11 +298,15 @@ _CCCL_DEVICE_API void warpLoadLookahead(
 // the chunk of states, it tries to advance its knowledge of aggrExclusiveCta as much as possible. It loops until it can
 // calculate the value of aggrExclusiveCta from the preceding states.
 //
+// The tile states hold aggregates of type TileAggrT, which are accumulated in AccumT. AccumT can be a wider type than
+// TileAggrT: the tile aggregates of up to 32 consecutive tiles are reduced in TileAggrT, and only the result of that
+// reduction is accumulated with scan_op(AccumT, TileAggrT).
+//
 // The function must be called from a single warp. All passed arguments must be warp-uniform.
-template <int NumTileStatesPerThread, bool HasPrefix = false, typename AccumT, typename ScanOpT>
+template <int NumTileStatesPerThread, bool HasPrefix = false, typename TileAggrT, typename AccumT, typename ScanOpT>
 [[nodiscard]] _CCCL_DEVICE_API _CCCL_FORCEINLINE AccumT warpIncrementalLookahead(
   SpecialRegisters specialRegisters,
-  tile_state_t<AccumT>* ptrTileStates,
+  tile_state_t<TileAggrT>* ptrTileStates,
   const int idxTilePrev,
   const AccumT aggrExclusiveCtaPrev,
   const int idxTileNext,
@@ -315,14 +319,14 @@ template <int NumTileStatesPerThread, bool HasPrefix = false, typename AccumT, t
   int idxTileCur             = idxTilePrev;
   AccumT aggrExclusiveCtaCur = aggrExclusiveCtaPrev;
 
-  using warp_reduce_t = WarpReduce<AccumT>;
+  using warp_reduce_t = WarpReduce<TileAggrT>;
   static_assert(::cuda::std::is_same_v<typename warp_reduce_t::TempStorage, Uninitialized<NullType>>,
                 "WarpReduce for a full warp must not require temporary storage");
   [[maybe_unused]] typename warp_reduce_t::TempStorage temp_storage;
 
   while (idxTileCur < idxTileNext)
   {
-    tile_state_t<AccumT> regTmpStates[NumTileStatesPerThread];
+    tile_state_t<TileAggrT> regTmpStates[NumTileStatesPerThread];
     _CUB::detail::warpspeed::warpLoadLookahead(laneIdx, regTmpStates, ptrTileStates, idxTileCur, idxTileNext, num_tiles);
 
     for (int idx = 0; idx < NumTileStatesPerThread; ++idx)
@@ -343,17 +347,17 @@ template <int NumTileStatesPerThread, bool HasPrefix = false, typename AccumT, t
       const ::cuda::std::uint32_t warp_right_aggregates_count = ::cuda::std::popcount(warp_right_aggregates_mask);
 
       // Accumulate the rightmost tile aggregates
-      AccumT local_aggr;
+      TileAggrT local_aggr;
       NV_IF_ELSE_TARGET(
         NV_PROVIDES_SM_80,
         ({ // NOTE: Inlined from warp_reduce_shfl
           // A full warp reduction over the identity element in the lanes without a tile aggregate is a lot cheaper than
           // a reduction of a runtime number of lanes. 128-bit integers are excluded, since they got slower.
-          if constexpr (::cuda::has_identity_element_v<ScanOpT, AccumT> && sizeof(AccumT) <= 8)
+          if constexpr (::cuda::has_identity_element_v<ScanOpT, TileAggrT> && sizeof(TileAggrT) <= 8)
           {
-            const bool use_value = lanemaskEq & warp_right_aggregates_mask;
-            const AccumT value   = use_value ? regTmpStates[idx].value : cuda::identity_element<ScanOpT, AccumT>();
-            if constexpr (is_warp_redux_op_supported<ScanOpT, AccumT>)
+            const bool use_value  = lanemaskEq & warp_right_aggregates_mask;
+            const TileAggrT value = use_value ? regTmpStates[idx].value : cuda::identity_element<ScanOpT, TileAggrT>();
+            if constexpr (is_warp_redux_op_supported<ScanOpT, TileAggrT>)
             {
               // warp_redux always returns a value on SM80+
               local_aggr = *_CUB::detail::warp_redux(value, ~0u, scan_op);
