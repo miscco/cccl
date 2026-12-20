@@ -25,6 +25,7 @@ CUB_TEST_CASE("Test nvrtc", "[test][nvrtc]", CUB_SMALL)
     #include <cub/agent/agent_histogram.cuh>
     #include <cub/agent/agent_merge.cuh>
     #include <cub/agent/agent_merge_sort.cuh>
+    #include <cub/agent/agent_partition_lookahead.cuh>
     #include <cub/agent/agent_radix_sort_downsweep.cuh>
     #include <cub/agent/agent_radix_sort_histogram.cuh>
     #include <cub/agent/agent_radix_sort_onesweep.cuh>
