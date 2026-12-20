@@ -25,6 +25,7 @@
 #include <cub/detail/prefetch.cuh>
 #include <cub/device/dispatch/dispatch_common.cuh>
 #include <cub/device/dispatch/tuning/common.cuh>
+#include <cub/device/dispatch/tuning/tuning_select_lookahead.cuh>
 #include <cub/thread/thread_load.cuh>
 #include <cub/util_math.cuh>
 #include <cub/util_namespace.cuh>
@@ -86,7 +87,8 @@ struct SelectLookbackPolicy
 //! The selection algorithm used by @ref cub::DeviceSelect "DeviceSelect"
 enum class SelectAlgorithm
 {
-  lookback
+  lookback,
+  lookahead
 };
 
 #if _CCCL_HOSTED()
@@ -98,6 +100,8 @@ namespace detail
   {
     case SelectAlgorithm::lookback:
       return "SelectAlgorithm::lookback";
+    case SelectAlgorithm::lookahead:
+      return "SelectAlgorithm::lookahead";
   }
   return "<unknown SelectAlgorithm>";
 }
@@ -116,13 +120,15 @@ operator<<(::std::basic_ostream<CharT, Traits>& os, SelectAlgorithm algo)
 struct SelectPolicy
 {
   SelectAlgorithm algorithm; //!< The select algorithm to use
-  SelectLookbackPolicy lookback; //!< The policy for the selection algorithm based on decoupled-lookback. Only used when
-                                 //!< @p algorithm is @lookback.
+  SelectLookbackPolicy lookback = {}; //!< The policy for the selection algorithm based on decoupled-lookback. Only used
+                                      //!< when @p algorithm is @lookback.
+  //! The policy for the lookahead algorithm. Only used when @p algorithm is @p lookahead.
+  SelectLookaheadPolicy lookahead = {};
 
   [[nodiscard]] _CCCL_HOST_DEVICE_API friend constexpr bool
   operator==(const SelectPolicy& lhs, const SelectPolicy& rhs) noexcept
   {
-    return lhs.algorithm == rhs.algorithm && lhs.lookback == rhs.lookback;
+    return lhs.algorithm == rhs.algorithm && lhs.lookback == rhs.lookback && lhs.lookahead == rhs.lookahead;
   }
 
   [[nodiscard]] _CCCL_HOST_DEVICE_API friend constexpr bool
@@ -136,7 +142,12 @@ struct SelectPolicy
   _CCCL_HOST_API friend ::std::basic_ostream<CharT, Traits>&
   operator<<(::std::basic_ostream<CharT, Traits>& os, const SelectPolicy& p)
   {
-    return os << "SelectPolicy { .algorithm = " << p.algorithm << ", .lookback = " << p.lookback << " }";
+    os << "SelectPolicy { .algorithm = " << p.algorithm;
+    if (p.algorithm == SelectAlgorithm::lookahead)
+    {
+      return os << ", .lookahead = " << p.lookahead << " }";
+    }
+    return os << ", .lookback = " << p.lookback << " }";
   }
 #endif // _CCCL_HOSTED()
 };
@@ -3166,6 +3177,34 @@ struct policy_selector_from_types
 #if _CCCL_HAS_CONCEPTS()
 static_assert(select_if_policy_selector<policy_selector>);
 #endif // _CCCL_HAS_CONCEPTS()
+
+//! @brief Selects the lookahead tuning of a select of items of `input_size` bytes.
+struct lookahead_policy_selector
+{
+  int input_size;
+
+  [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(::cuda::compute_capability cc) const -> SelectPolicy
+  {
+    SelectPolicy policy{};
+    policy.algorithm = SelectAlgorithm::lookahead;
+    policy.lookahead = _CUB::detail::select::lookahead_policy(cc, input_size);
+    return policy;
+  }
+};
+
+#if _CCCL_HAS_CONCEPTS()
+static_assert(select_if_policy_selector<lookahead_policy_selector>);
+#endif // _CCCL_HAS_CONCEPTS()
+
+//! @brief Selects the lookahead tuning of a select of items of type `InputT`.
+template <typename InputT>
+struct lookahead_policy_selector_from_types
+{
+  [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(::cuda::compute_capability cc) const -> SelectPolicy
+  {
+    return lookahead_policy_selector{int{sizeof(InputT)}}(cc);
+  }
+};
 } // namespace detail::select
 
 CUB_NAMESPACE_END
