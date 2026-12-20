@@ -1038,29 +1038,24 @@ CUB_TEST("Test SelectPolicy properties", "[select][device]", CUB_SMALL)
 
   // aggregate init
   constexpr auto p1 = cub::SelectPolicy{
-    cub::SelectAlgorithm::lookback,
-    {128,
-     10,
-     cub::BlockLoadAlgorithm::BLOCK_LOAD_DIRECT,
-     cub::CacheLoadModifier::LOAD_DEFAULT,
-     cub::BlockScanAlgorithm::BLOCK_SCAN_WARP_SCANS,
-     cub::LookbackDelayPolicy{cub::LookbackDelayAlgorithm::fixed_delay, 350, 450},
-     cub::detail::LoadPrefetch::l2}};
+    cub::SelectAlgorithm::lookahead,
+    {6, 12, 3, 4, cub::SelectLookaheadCopy::bulk, 4096, false, false, cub::SelectLookaheadClaim::counter, 2}};
 
 #  if _CCCL_STD_VER >= 2020
   // designated init
   constexpr auto p2 = cub::SelectPolicy{
-    .algorithm = cub::SelectAlgorithm::lookback,
-    .lookback  = cub::SelectLookbackPolicy{
-      .threads_per_block = 128,
-      .items_per_thread  = 10,
-      .load_algorithm    = cub::BlockLoadAlgorithm::BLOCK_LOAD_DIRECT,
-      .load_modifier     = cub::CacheLoadModifier::LOAD_DEFAULT,
-      .scan_algorithm    = cub::BlockScanAlgorithm::BLOCK_SCAN_WARP_SCANS,
-      .lookback_delay =
-        cub::LookbackDelayPolicy{
-          .kind = cub::LookbackDelayAlgorithm::fixed_delay, .delay = 350, .l2_write_latency = 450},
-      ._load_prefetch = cub::detail::LoadPrefetch::l2}};
+    .algorithm = cub::SelectAlgorithm::lookahead,
+    .lookahead = cub::SelectLookaheadPolicy{
+      .compute_warps              = 6,
+      .items_per_thread           = 12,
+      .stages                     = 3,
+      .lookahead_items_per_thread = 4,
+      .copy                       = cub::SelectLookaheadCopy::bulk,
+      .l2_prefetch_bytes          = 4096,
+      .l1_prefetch                = false,
+      .evict_first                = false,
+      .claim                      = cub::SelectLookaheadClaim::counter,
+      .claim_tiles                = 2}};
 #  else // _CCCL_STD_VER >= 2020
   constexpr auto p2 = p1;
 #  endif // _CCCL_STD_VER >= 2020
@@ -1080,14 +1075,11 @@ CUB_TEST("Test SelectPolicy properties", "[select][device]", CUB_SMALL)
     REQUIRE(alpha_os.str() == log_os.c_str());
     return os.str();
   };
-  REQUIRE(
-    to_string(p1)
-    == "SelectPolicy { .algorithm = SelectAlgorithm::lookback"
-       ", .lookback = SelectLookbackPolicy { .threads_per_block = 128, .items_per_thread = 10"
-       ", .load_algorithm = BLOCK_LOAD_DIRECT, .load_modifier = LOAD_DEFAULT"
-       ", .scan_algorithm = BLOCK_SCAN_WARP_SCANS"
-       ", .lookback_delay = LookbackDelayPolicy { .kind = LookbackDelayAlgorithm::fixed_delay"
-       ", .delay = 350, .l2_write_latency = 450 }"
-       ", ._load_prefetch = detail::LoadPrefetch::l2 } }");
+  REQUIRE(to_string(p1)
+          == "SelectPolicy { .algorithm = SelectAlgorithm::lookahead"
+             ", .lookahead = SelectLookaheadPolicy { .compute_warps = 6, .items_per_thread = 12, .stages = 3"
+             ", .lookahead_items_per_thread = 4, .copy = SelectLookaheadCopy::bulk, .l2_prefetch_bytes = 4096"
+             ", .l1_prefetch = 0, .evict_first = 0, .claim = SelectLookaheadClaim::counter, .claim_tiles = 2"
+             ", .locality_domains = 1, .locality_stripe_bytes = 2097152, .locality_patience = 2048 } }");
 }
 #endif // _CCCL_COMPILER(GCC, >=, 8)
