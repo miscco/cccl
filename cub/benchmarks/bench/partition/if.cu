@@ -21,16 +21,14 @@
 #  include <cuda/__device/compute_capability.h>
 #endif // !TUNE_BASE
 
-// %RANGE% TUNE_COMPUTE_WARPS cw 2:16:1
+// %RANGE% TUNE_COMPUTE_WARPS cw 4:16:4
 // in 4-byte items: the items of a thread take the same bytes for every item type
-// %RANGE% TUNE_NOMINAL_ITEMS_PER_THREAD nipt 4:32:4
+// %RANGE% TUNE_NOMINAL_ITEMS_PER_THREAD nipt 4:28:4
 // %RANGE% TUNE_STAGES stg 1:4:1
-// %RANGE% TUNE_LOOKAHEAD_ITEMS_PER_THREAD lipt 1:8:1
+// %RANGE% TUNE_LOOKAHEAD_ITEMS_PER_THREAD lipt 4:8:4
 // 0: direct, 1: vectorized, 2: bulk
 // %RANGE% TUNE_COPY cpy 0:2:1
-// %RANGE% TUNE_L2_PREFETCH_KB l2p 0:64:4
-// %RANGE% TUNE_L1_PREFETCH l1p 0:1:1
-// %RANGE% TUNE_EVICT_FIRST ef 0:1:1
+// %RANGE% TUNE_L2_PREFETCH_KB l2p 0:64:32
 // 0: counter, 1: launch control
 // %RANGE% TUNE_CLAIM clm 0:1:1
 // %RANGE% TUNE_CLAIM_TILES ct 1:2:1
@@ -50,8 +48,6 @@ struct policy_selector
     policy.lookahead.lookahead_items_per_thread = TUNE_LOOKAHEAD_ITEMS_PER_THREAD;
     policy.lookahead.copy                       = static_cast<cub::SelectLookaheadCopy>(TUNE_COPY);
     policy.lookahead.l2_prefetch_bytes          = TUNE_L2_PREFETCH_KB * 1024;
-    policy.lookahead.l1_prefetch                = TUNE_L1_PREFETCH != 0;
-    policy.lookahead.evict_first                = TUNE_EVICT_FIRST != 0;
     policy.lookahead.claim                      = static_cast<cub::SelectLookaheadClaim>(TUNE_CLAIM);
     policy.lookahead.claim_tiles                = TUNE_CLAIM_TILES;
     return policy;
