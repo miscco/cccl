@@ -205,6 +205,15 @@ lookahead_has_launch_control([[maybe_unused]] ::cuda::compute_capability cc) noe
 #endif // __cccl_ptx_isa < 860
 }
 
+//! @brief The items of a thread that take the bytes of `nominal_4B_items_per_thread` 4-byte items, in whole vectors.
+[[nodiscard]] _CCCL_HOST_DEVICE_API constexpr int
+lookahead_items_per_thread(int nominal_4B_items_per_thread, int item_size) noexcept
+{
+  const int vector_items     = 16 % item_size == 0 ? 16 / item_size : 1;
+  const int items_per_thread = ::cuda::std::clamp(nominal_4B_items_per_thread * 4 / item_size, 1, 32);
+  return (::cuda::std::max) (items_per_thread - items_per_thread % vector_items, vector_items);
+}
+
 //! @brief The default lookahead tuning of a compute capability for items of `item_size` bytes.
 [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr SelectLookaheadPolicy
 lookahead_policy(::cuda::compute_capability cc, int item_size)
@@ -228,11 +237,9 @@ lookahead_policy(::cuda::compute_capability cc, int item_size)
   {
     policy.locality_domains = 2;
   }
-  // The tiles of all item sizes take about the same number of bytes, in whole vectors
+  // The tiles of all item sizes take about the same number of bytes
+  policy.items_per_thread = _CUB::detail::select::lookahead_items_per_thread(nominal_4B_items_per_thread, item_size);
   constexpr int max_staged_item_size = 64;
-  const int vector_items             = 16 % item_size == 0 ? 16 / item_size : 1;
-  const int items_per_thread         = ::cuda::std::clamp(nominal_4B_items_per_thread * 4 / item_size, 1, 32);
-  policy.items_per_thread = (::cuda::std::max) (items_per_thread - items_per_thread % vector_items, vector_items);
   if (item_size > max_staged_item_size)
   {
     policy.copy = SelectLookaheadCopy::direct;

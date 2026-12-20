@@ -22,7 +22,8 @@
 #endif // !TUNE_BASE
 
 // %RANGE% TUNE_COMPUTE_WARPS cw 2:16:1
-// %RANGE% TUNE_ITEMS_PER_THREAD ipt 4:32:1
+// in 4-byte items: the items of a thread take the same bytes for every item type
+// %RANGE% TUNE_NOMINAL_ITEMS_PER_THREAD nipt 4:32:4
 // %RANGE% TUNE_STAGES stg 1:4:1
 // %RANGE% TUNE_LOOKAHEAD_ITEMS_PER_THREAD lipt 1:8:1
 // 0: direct, 1: vectorized, 2: bulk
@@ -41,10 +42,11 @@ struct bench_policy_selector
   [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability cc) const -> cub::SelectPolicy
   {
     // The parameters replace the tuning of the library, which stays in charge of the claims per locality domain
-    auto policy                       = cub::detail::select::lookahead_policy_selector_from_types<InputT>{}(cc);
-    policy.lookahead.compute_warps    = TUNE_COMPUTE_WARPS;
-    policy.lookahead.items_per_thread = TUNE_ITEMS_PER_THREAD;
-    policy.lookahead.stages           = TUNE_STAGES;
+    auto policy                    = cub::detail::select::lookahead_policy_selector_from_types<InputT>{}(cc);
+    policy.lookahead.compute_warps = TUNE_COMPUTE_WARPS;
+    policy.lookahead.items_per_thread =
+      cub::detail::select::lookahead_items_per_thread(TUNE_NOMINAL_ITEMS_PER_THREAD, int{sizeof(InputT)});
+    policy.lookahead.stages                     = TUNE_STAGES;
     policy.lookahead.lookahead_items_per_thread = TUNE_LOOKAHEAD_ITEMS_PER_THREAD;
     policy.lookahead.copy                       = static_cast<cub::SelectLookaheadCopy>(TUNE_COPY);
     policy.lookahead.l2_prefetch_bytes          = TUNE_L2_PREFETCH_KB * 1024;
