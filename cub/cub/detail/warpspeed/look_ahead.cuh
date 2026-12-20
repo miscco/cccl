@@ -154,8 +154,6 @@ template <typename T>
 #endif // !_CCCL_HAS_NV_ATOMIC_BUILTINS()
 }
 
-#if __cccl_ptx_isa >= 860
-
 template <typename AccumT>
 _CCCL_DEVICE_API void
 storeTileAggregate(tile_state_t<AccumT>* ptrTileStates, scan_state scanState, AccumT aggr, int index, int num_tiles)
@@ -169,12 +167,12 @@ storeTileAggregate(tile_state_t<AccumT>* ptrTileStates, scan_state scanState, Ac
     static_assert(::cuda::is_power_of_two(sizeof(tile_state_t<AccumT>)));
     tile_state_t<AccumT> tmp{scanState, aggr};
 
-#  if _CCCL_HAS_NV_ATOMIC_BUILTINS()
+#if _CCCL_HAS_NV_ATOMIC_BUILTINS()
     __nv_atomic_store(ptrTileStates + index, &tmp, __NV_ATOMIC_RELAXED, __NV_THREAD_SCOPE_DEVICE);
-#  else // ^^^ _CCCL_HAS_NV_ATOMIC_BUILTINS() ^^^ / vvv !_CCCL_HAS_NV_ATOMIC_BUILTINS() vvv
+#else // ^^^ _CCCL_HAS_NV_ATOMIC_BUILTINS() ^^^ / vvv !_CCCL_HAS_NV_ATOMIC_BUILTINS() vvv
     ::cuda::atomic_ref<tile_state_t<AccumT>, ::cuda::std::thread_scope_device>{ptrTileStates[index]}.store(
       tmp, ::cuda::std::memory_order_relaxed);
-#  endif // !_CCCL_HAS_NV_ATOMIC_BUILTINS()
+#endif // !_CCCL_HAS_NV_ATOMIC_BUILTINS()
   }
   else
   {
@@ -205,12 +203,12 @@ _CCCL_DEVICE_API void resetTileState(tile_state_t<AccumT>* ptrTileState)
     tile_state_t<AccumT> tmp;
     ::cuda::std::memset(&tmp, 0, sizeof(tmp));
 
-#  if _CCCL_HAS_NV_ATOMIC_BUILTINS()
+#if _CCCL_HAS_NV_ATOMIC_BUILTINS()
     __nv_atomic_store(ptrTileState, &tmp, __NV_ATOMIC_RELAXED, __NV_THREAD_SCOPE_DEVICE);
-#  else // ^^^ _CCCL_HAS_NV_ATOMIC_BUILTINS() ^^^ / vvv !_CCCL_HAS_NV_ATOMIC_BUILTINS() vvv
+#else // ^^^ _CCCL_HAS_NV_ATOMIC_BUILTINS() ^^^ / vvv !_CCCL_HAS_NV_ATOMIC_BUILTINS() vvv
     ::cuda::atomic_ref<tile_state_t<AccumT>, ::cuda::std::thread_scope_device>{*ptrTileState}.store(
       tmp, ::cuda::std::memory_order_relaxed);
-#  endif // !_CCCL_HAS_NV_ATOMIC_BUILTINS()
+#endif // !_CCCL_HAS_NV_ATOMIC_BUILTINS()
   }
   else
   {
@@ -229,12 +227,12 @@ _CCCL_DEVICE_API tile_state_t<AccumT> loadTileAggregate(tile_state_t<AccumT>* pt
                 && ::cuda::is_trivially_copyable_v<tile_state_t<AccumT>>)
   {
     static_assert(::cuda::is_power_of_two(sizeof(tile_state_t<AccumT>)));
-#  if _CCCL_HAS_NV_ATOMIC_BUILTINS()
+#if _CCCL_HAS_NV_ATOMIC_BUILTINS()
     __nv_atomic_load(ptrTileStates + index, &res, __NV_ATOMIC_RELAXED, __NV_THREAD_SCOPE_DEVICE);
-#  else // ^^^ _CCCL_HAS_NV_ATOMIC_BUILTINS() ^^^ / vvv !_CCCL_HAS_NV_ATOMIC_BUILTINS() vvv
+#else // ^^^ _CCCL_HAS_NV_ATOMIC_BUILTINS() ^^^ / vvv !_CCCL_HAS_NV_ATOMIC_BUILTINS() vvv
     res = ::cuda::atomic_ref<tile_state_t<AccumT>, ::cuda::std::thread_scope_device>{ptrTileStates[index]}.load(
       ::cuda::std::memory_order_relaxed);
-#  endif // !_CCCL_HAS_NV_ATOMIC_BUILTINS()
+#endif // !_CCCL_HAS_NV_ATOMIC_BUILTINS()
   }
   else
   {
@@ -468,8 +466,6 @@ template <int NumTileStatesPerThread, bool HasPrefix = false, typename AccumT, t
   aggrExclusiveCtaPrev = aggrExclusiveCtaCur;
   return aggrExclusiveCtaCur; // must only be valid in lane_0
 }
-
-#endif // __cccl_ptx_isa >= 860
 } // namespace detail::warpspeed
 
 CUB_NAMESPACE_END
