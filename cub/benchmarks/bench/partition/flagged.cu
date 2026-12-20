@@ -134,7 +134,10 @@ using distinct_partitions = nvbench::type_list<TUNE_DistinctPartitions>; // expa
 using distinct_partitions = nvbench::type_list<false_type, true_type>;
 #endif // TUNE_DistinctPartitions
 
-NVBENCH_BENCH_TYPES(flagged, NVBENCH_TYPE_AXES(fundamental_types, offset_types, distinct_partitions))
+// The lookahead kernels compute with 64-bit offsets whatever the offset type of the call
+using searched_offset_types = nvbench::type_list<int64_t>;
+
+NVBENCH_BENCH_TYPES(flagged, NVBENCH_TYPE_AXES(fundamental_types, searched_offset_types, distinct_partitions))
   .set_name("base")
   .set_type_axes_names({"T{ct}", "OffsetT{ct}", "DistinctPartitions{ct}"})
   .add_int64_power_of_two_axis("Elements{io}", nvbench::range(16, 28, 4))
