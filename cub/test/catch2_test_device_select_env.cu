@@ -845,119 +845,127 @@ struct even_flag_t
   }
 };
 
-template <unsigned int BlockThreads>
+template <int ComputeWarps>
 struct select_tuning
 {
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability) const -> cub::SelectPolicy
   {
-    return {cub::SelectAlgorithm::lookback,
-            {static_cast<int>(BlockThreads),
-             10,
-             cub::BLOCK_LOAD_DIRECT,
-             cub::LOAD_DEFAULT,
-             cub::BLOCK_SCAN_WARP_SCANS,
-             cub::LookbackDelayPolicy{cub::LookbackDelayAlgorithm::fixed_delay, 350, 450}}};
+    cub::SelectPolicy policy{};
+    policy.algorithm               = cub::SelectAlgorithm::lookahead;
+    policy.lookahead.compute_warps = ComputeWarps;
+    return policy;
   }
 };
 
-using block_sizes =
-  c2h::type_list<cuda::std::integral_constant<unsigned int, 64>, cuda::std::integral_constant<unsigned int, 128>>;
+using compute_warp_counts = c2h::type_list<cuda::std::integral_constant<int, 2>, cuda::std::integral_constant<int, 4>>;
 
-CUB_TEST("DeviceSelect::If can be tuned", "[select][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DeviceSelect::If can be tuned", "[select][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_out                               = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr select_tuning<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_in           = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_out          = c2h::device_vector<int>(8);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<less_than_5_t> select_op{thrust::raw_pointer_cast(d_block_size.data())};
 
-  auto env = cuda::execution::tune(select_tuning<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   device_select_if(d_in.begin(), d_out.begin(), d_num_selected.begin(), 8, select_op, env);
   REQUIRE(d_num_selected[0] == 4);
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-CUB_TEST("DeviceSelect::If in-place can be tuned", "[select][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DeviceSelect::If in-place can be tuned", "[select][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_data                              = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr select_tuning<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_data         = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<less_than_5_t> select_op{thrust::raw_pointer_cast(d_block_size.data())};
 
-  auto env = cuda::execution::tune(select_tuning<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   REQUIRE(cudaSuccess == cub::DeviceSelect::If(d_data.begin(), d_num_selected.begin(), 8, select_op, env));
   REQUIRE(d_num_selected[0] == 4);
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-CUB_TEST("DeviceSelect::Flagged can be tuned", "[select][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DeviceSelect::Flagged can be tuned", "[select][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_out                               = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr select_tuning<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_in           = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_out          = c2h::device_vector<int>(8);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_constant_iterator flags_begin(1, thrust::raw_pointer_cast(d_block_size.data()));
 
-  auto env = cuda::execution::tune(select_tuning<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   device_select_flagged(d_in.begin(), flags_begin, d_out.begin(), d_num_selected.begin(), 8, env);
   REQUIRE(d_num_selected[0] == 8);
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-CUB_TEST("DeviceSelect::Flagged in-place can be tuned", "[select][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DeviceSelect::Flagged in-place can be tuned", "[select][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_data                              = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr select_tuning<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_data         = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_constant_iterator flags_begin(1, thrust::raw_pointer_cast(d_block_size.data()));
 
-  auto env = cuda::execution::tune(select_tuning<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   REQUIRE(cudaSuccess == cub::DeviceSelect::Flagged(d_data.begin(), flags_begin, d_num_selected.begin(), 8, env));
   REQUIRE(d_num_selected[0] == 8);
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-CUB_TEST("DeviceSelect::FlaggedIf can be tuned", "[select][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DeviceSelect::FlaggedIf can be tuned", "[select][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_flags                             = c2h::device_vector<int>{2, 1, 2, 1, 2, 1, 2, 1};
-  auto d_out                               = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr select_tuning<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_in           = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_flags        = c2h::device_vector<int>{2, 1, 2, 1, 2, 1, 2, 1};
+  auto d_out          = c2h::device_vector<int>(8);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<even_flag_t> select_op{thrust::raw_pointer_cast(d_block_size.data())};
 
-  auto env = cuda::execution::tune(select_tuning<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   device_select_flagged_if(d_in.begin(), d_flags.begin(), d_out.begin(), d_num_selected.begin(), 8, select_op, env);
   REQUIRE(d_num_selected[0] == 4);
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-CUB_TEST("DeviceSelect::FlaggedIf in-place can be tuned", "[select][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DeviceSelect::FlaggedIf in-place can be tuned", "[select][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_data                              = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_flags                             = c2h::device_vector<int>{2, 1, 2, 1, 2, 1, 2, 1};
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr select_tuning<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_data         = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_flags        = c2h::device_vector<int>{2, 1, 2, 1, 2, 1, 2, 1};
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<even_flag_t> select_op{thrust::raw_pointer_cast(d_block_size.data())};
 
-  auto env = cuda::execution::tune(select_tuning<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   REQUIRE(cudaSuccess
           == cub::DeviceSelect::FlaggedIf(d_data.begin(), d_flags.begin(), d_num_selected.begin(), 8, select_op, env));
@@ -965,53 +973,55 @@ CUB_TEST("DeviceSelect::FlaggedIf in-place can be tuned", "[select][device]", CU
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-CUB_TEST("DeviceSelect::Unique can be tuned", "[select][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DeviceSelect::Unique can be tuned", "[select][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_in                                = c2h::device_vector<int>{0, 0, 1, 1, 2, 2, 3, 3};
-  auto d_out                               = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr select_tuning<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_in           = c2h::device_vector<int>{0, 0, 1, 1, 2, 2, 3, 3};
+  auto d_out          = c2h::device_vector<int>(8);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   using eq_op_t = block_size_extracting_op<cuda::std::equal_to<>>;
   const eq_op_t equality_op{thrust::raw_pointer_cast(d_block_size.data())};
 
-  auto env = cuda::execution::tune(select_tuning<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   device_select_unique(d_in.begin(), d_out.begin(), d_num_selected.begin(), 8, equality_op, env);
   REQUIRE(d_num_selected[0] == 4);
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-template <unsigned int BlockThreads>
 struct select_tuning_transform
 {
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability, cub::SelectPolicy policy) const
     -> cub::SelectPolicy
   {
-    policy.lookback.threads_per_block = static_cast<int>(BlockThreads);
+    policy.lookahead.compute_warps += 1;
     return policy;
   }
 };
 
 CUB_TEST("DeviceSelect::If tuning can be modified", "[select][device]", CUB_SMALL)
 {
-  constexpr unsigned int target_block_size = 64; // must be different from any value we use in production
-  auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_out                               = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1, thrust::no_init);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  auto d_in           = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_out          = c2h::device_vector<int>(8);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1, thrust::no_init);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<less_than_5_t> select_op{thrust::raw_pointer_cast(d_block_size.data())};
 
+  unsigned int target_block_size = 0; // the transformer adds one warp to the blocks of the default tuning
   {
     device_select_if(d_in.begin(), d_out.begin(), d_num_selected.begin(), 8, select_op, cuda::std::execution::env<>{});
     const unsigned int default_block_size = d_block_size[0];
-    REQUIRE(default_block_size != target_block_size);
-    d_block_size[0] = 0u;
+    REQUIRE(default_block_size != 0);
+    target_block_size = default_block_size + 32;
+    d_block_size[0]   = 0u;
   }
 
-  auto env = cuda::execution::tune(select_tuning_transform<target_block_size>{});
+  auto env = cuda::execution::tune(select_tuning_transform{});
 
   device_select_if(d_in.begin(), d_out.begin(), d_num_selected.begin(), 8, select_op, env);
   REQUIRE(d_num_selected[0] == 4);

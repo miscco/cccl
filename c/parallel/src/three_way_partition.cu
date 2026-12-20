@@ -10,9 +10,8 @@
 
 #include <cub/detail/choose_offset.cuh> // cub::detail::choose_offset_t
 #include <cub/detail/launcher/cuda_driver.cuh> // cub::detail::CudaDriverLauncherFactory
-#include <cub/device/dispatch/dispatch_three_way_partition.cuh>
-#include <cub/device/dispatch/kernels/kernel_three_way_partition.cuh> // DeviceThreeWayPartition kernels
-#include <cub/device/dispatch/tuning/tuning_three_way_partition.cuh> // policy_selector
+#include <cub/device/dispatch/dispatch_three_way_partition_lookahead.cuh>
+#include <cub/device/dispatch/tuning/tuning_three_way_partition.cuh> // ThreeWayPartitionPolicy
 
 #include <cuda/__type_traits/is_trivially_copyable.h>
 
@@ -36,6 +35,7 @@
 #include "util/errors.h"
 #include "util/indirect_arg.h"
 #include "util/nvjitlink.h"
+#include "util/select_lookahead.h"
 #include "util/serialization.h"
 #include "util/types.h"
 #include <cccl/c/serialization.h>
@@ -55,29 +55,6 @@ static_assert(sizeof(OffsetT) == sizeof(cuda::std::int64_t));
 
 namespace three_way_partition
 {
-struct three_way_partition_kernel_source
-{
-  cccl_device_three_way_partition_build_result_t& build;
-
-  CUkernel ThreeWayPartitionInitKernel() const
-  {
-    return build.three_way_partition_init_kernel;
-  }
-
-  CUkernel ThreeWayPartitionKernel() const
-  {
-    return build.three_way_partition_kernel;
-  }
-};
-
-std::string get_three_way_partition_init_kernel_name(std::string_view num_selected_out_iterator_name)
-{
-  constexpr std::string_view scan_tile_state_t = "cub::detail::three_way_partition::ScanTileStateT";
-  return std::format("cub::detail::three_way_partition::DeviceThreeWayPartitionInitKernel<{0}, {1}>",
-                     scan_tile_state_t, // 0
-                     num_selected_out_iterator_name); // 1
-}
-
 std::string get_three_way_partition_kernel_name(
   std::string_view d_in_iterator_name,
   std::string_view d_first_part_out_iterator_name,
@@ -90,29 +67,19 @@ std::string get_three_way_partition_kernel_name(
   std::string policy_selector_t;
   check(cccl_type_name_from_nvrtc<device_three_way_partition_policy_selector>(&policy_selector_t));
 
-  constexpr std::string_view scan_tile_state_t = "cub::detail::three_way_partition::ScanTileStateT";
-
   std::string offset_t;
   check(cccl_type_name_from_nvrtc<OffsetT>(&offset_t));
 
-  const std::string streaming_context_t =
-    std::format("cub::detail::three_way_partition::streaming_context_t<{0}>", offset_t);
-
-  return std::format(
-    "cub::detail::three_way_partition::DeviceThreeWayPartitionKernel<{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, "
-    "{10}>",
-    policy_selector_t, // 0
-    d_in_iterator_name, // 1
-    d_first_part_out_iterator_name, // 2
-    d_second_part_out_iterator_name, // 3
-    d_unselected_out_iterator_name, // 4
-    d_num_selected_out_iterator_name, // 5
-    scan_tile_state_t, // 6
-    select_first_part_op_name, // 7
-    select_second_part_op_name, // 8
-    "cub::detail::three_way_partition::per_partition_offset_t", // 9
-    streaming_context_t // 10
-  );
+  return cccl::detail::three_way_partition_kernel_name(
+    policy_selector_t,
+    d_in_iterator_name,
+    d_first_part_out_iterator_name,
+    d_second_part_out_iterator_name,
+    d_unselected_out_iterator_name,
+    d_num_selected_out_iterator_name,
+    select_first_part_op_name,
+    select_second_part_op_name,
+    offset_t);
 }
 } // namespace three_way_partition
 
@@ -170,26 +137,15 @@ try
     get_specialization<three_way_partition_select_second_part_operation_tag>(
       template_id<unary_user_operation_traits>(), select_second_part_op, selector_result_t, d_in.value_type);
 
-  const auto offset_t = cccl_type_enum_to_name(cccl_type_enum::CCCL_INT64);
-
-  const std::string key_t = cccl_type_enum_to_name(d_in.value_type.type);
-
-  const auto policy_sel = cub::detail::three_way_partition::policy_selector{
-    cccl_type_enum_to_cub_type(d_in.value_type.type), static_cast<int>(d_in.value_type.size), int{sizeof(OffsetT)}};
-
-  // TODO(bgruber): drop this if tuning policies become formattable
-  std::stringstream policy_sel_str;
-  policy_sel_str << policy_sel(cc);
-
-  const auto policy_selector_expr = std::format(
-    R"XXX(cub::detail::three_way_partition::policy_selector_from_types<{0}, {1}>)XXX",
-    key_t, // 0
-    offset_t); // 1
+  // The tuning is selected here and baked into the translation unit: NVRTC would select its own, which the launch
+  // could not know
+  const cub::ThreeWayPartitionPolicy jit_policy =
+    cccl::detail::three_way_partition_policy_for_jit(cc, static_cast<int>(d_in.value_type.size));
 
   std::string final_src = std::format(
     R"XXX(
 #include <cub/device/dispatch/tuning/tuning_three_way_partition.cuh>
-#include <cub/device/dispatch/kernels/kernel_three_way_partition.cuh>
+#include <cub/device/dispatch/kernels/kernel_three_way_partition_lookahead.cuh>
 {0}
 struct __align__({2}) storage_t {{
   char data[{1}];
@@ -201,13 +157,9 @@ struct __align__({2}) storage_t {{
 {7}
 {8}
 {9}
-using device_three_way_partition_policy_selector = {10};
 using namespace cub;
 using namespace cub::detail;
-using namespace cub::detail::three_way_partition;
-static_assert(
-  device_three_way_partition_policy_selector()(current_tuning_cc()) == {11},
-  "Host generated and JIT compiled policy mismatch");
+{10}
 )XXX",
     jit_template_header_contents, // 0
     d_in.value_type.size, // 1
@@ -219,8 +171,8 @@ static_assert(
     d_num_selected_out_iterator_src, // 7
     select_first_part_op_src, // 8
     select_second_part_op_src, // 9
-    policy_selector_expr, // 10
-    policy_sel_str.view()); // 11
+    cccl::detail::three_way_partition_policy_selector_source(
+      "device_three_way_partition_policy_selector", jit_policy)); // 10
 
 #if false // CCCL_DEBUGGING_SWITCH
   fflush(stderr);
@@ -228,8 +180,6 @@ static_assert(
   fflush(stdout);
 #endif
 
-  std::string three_way_partition_init_kernel_name =
-    three_way_partition::get_three_way_partition_init_kernel_name(d_num_selected_out_iterator_name);
   std::string three_way_partition_kernel_name = three_way_partition::get_three_way_partition_kernel_name(
     d_in_iterator_name,
     d_first_part_out_iterator_name,
@@ -238,7 +188,6 @@ static_assert(
     d_num_selected_out_iterator_name,
     select_first_part_op_name,
     select_second_part_op_name);
-  std::string three_way_partition_init_kernel_lowered_name;
   std::string three_way_partition_kernel_lowered_name;
 
   const std::string arch = std::format("-arch=sm_{0}{1}", cc_major, cc_minor);
@@ -280,10 +229,8 @@ static_assert(
   auto post_build =
     begin_linking_nvrtc_program(kernel_only ? 0 : num_lto_args, kernel_only ? nullptr : lopts)
       ->add_program(nvrtc_translation_unit{final_src.c_str(), name})
-      ->add_expression({three_way_partition_init_kernel_name})
       ->add_expression({three_way_partition_kernel_name})
       ->compile_program({args.data(), args.size()})
-      ->get_name({three_way_partition_init_kernel_name, three_way_partition_init_kernel_lowered_name})
       ->get_name({three_way_partition_kernel_name, three_way_partition_kernel_lowered_name});
 
   struct free_deleter
@@ -293,22 +240,19 @@ static_assert(
       std::free(p);
     }
   };
-  static_assert(::cuda::is_trivially_copyable_v<cub::detail::three_way_partition::policy_selector>);
-  const size_t policy_size = sizeof(policy_sel);
+  const size_t policy_size = sizeof(jit_policy);
   std::unique_ptr<void, free_deleter> policy_ptr(std::malloc(policy_size));
   if (!policy_ptr)
   {
     return CUDA_ERROR_OUT_OF_MEMORY;
   }
-  std::memcpy(policy_ptr.get(), &policy_sel, sizeof(policy_sel));
-  auto init_name   = std::unique_ptr<char[]>(duplicate_c_string(three_way_partition_init_kernel_lowered_name));
+  std::memcpy(policy_ptr.get(), &jit_policy, sizeof(jit_policy));
   auto kernel_name = std::unique_ptr<char[]>(duplicate_c_string(three_way_partition_kernel_lowered_name));
 
   build_ptr->cc = cc.get();
   // Zero-init fields set by _load, not _compile.
-  build_ptr->library                         = nullptr;
-  build_ptr->three_way_partition_init_kernel = nullptr;
-  build_ptr->three_way_partition_kernel      = nullptr;
+  build_ptr->library                    = nullptr;
+  build_ptr->three_way_partition_kernel = nullptr;
 
   // All potentially-throwing operations come before any release() calls so that
   // unique_ptrs automatically clean up on exception.
@@ -327,10 +271,9 @@ static_assert(
     build_ptr->payload_kind  = CCCL_PAYLOAD_CUBIN;
   }
 
-  build_ptr->runtime_policy                               = policy_ptr.release();
-  build_ptr->runtime_policy_size                          = policy_size;
-  build_ptr->three_way_partition_init_kernel_lowered_name = init_name.release();
-  build_ptr->three_way_partition_kernel_lowered_name      = kernel_name.release();
+  build_ptr->runtime_policy                          = policy_ptr.release();
+  build_ptr->runtime_policy_size                     = policy_size;
+  build_ptr->three_way_partition_kernel_lowered_name = kernel_name.release();
 
   return CUDA_SUCCESS;
 }
@@ -350,8 +293,7 @@ try
     return n == nullptr || n[0] == '\0';
   };
   if (build == nullptr || build->payload == nullptr || build->payload_size == 0
-      || build->payload_kind != CCCL_PAYLOAD_CUBIN || invalid_name(build->three_way_partition_init_kernel_lowered_name)
-      || invalid_name(build->three_way_partition_kernel_lowered_name))
+      || build->payload_kind != CCCL_PAYLOAD_CUBIN || invalid_name(build->three_way_partition_kernel_lowered_name))
   {
     return CUDA_ERROR_INVALID_VALUE;
   }
@@ -362,8 +304,6 @@ try
   }
   try
   {
-    check(cuLibraryGetKernel(
-      &build->three_way_partition_init_kernel, build->library, build->three_way_partition_init_kernel_lowered_name));
     check(cuLibraryGetKernel(
       &build->three_way_partition_kernel, build->library, build->three_way_partition_kernel_lowered_name));
   }
@@ -451,7 +391,13 @@ CUresult cccl_device_three_way_partition(
     CUdevice cu_device;
     check(cuCtxGetDevice(&cu_device));
 
-    auto exec_status = cub::detail::three_way_partition::dispatch<
+    if (build.runtime_policy == nullptr || build.runtime_policy_size != sizeof(cub::ThreeWayPartitionPolicy))
+    {
+      throw std::runtime_error("three-way partition build result without the tuning of its kernel");
+    }
+    const auto& jit_policy = *static_cast<const cub::ThreeWayPartitionPolicy*>(build.runtime_policy);
+
+    auto exec_status = cub::detail::select::lookahead::dispatch_three_way_partition<
       indirect_arg_t, // InputIteratorT
       indirect_arg_t, // FirstOutputIteratorT
       indirect_arg_t, // SecondOutputIteratorT
@@ -460,8 +406,8 @@ CUresult cccl_device_three_way_partition(
       indirect_arg_t, // SelectFirstPartOp
       indirect_arg_t, // SelectSecondPartOp
       OffsetT, // OffsetT
-      cub::detail::three_way_partition::policy_selector, // PolicySelector
-      three_way_partition::three_way_partition_kernel_source, // KernelSource
+      cccl::detail::three_way_partition_fixed_policy_selector, // PolicySelector
+      cccl::detail::three_way_partition_kernel_source, // KernelSource
       cub::detail::CudaDriverLauncherFactory>(
       d_temp_storage,
       *temp_storage_bytes,
@@ -474,8 +420,9 @@ CUresult cccl_device_three_way_partition(
       select_second_part_op,
       static_cast<OffsetT>(num_items),
       stream,
-      /* policy_selector */ *static_cast<cub::detail::three_way_partition::policy_selector*>(build.runtime_policy),
-      /* kernel_source */ {build},
+      /* policy_selector */ {jit_policy},
+      /* kernel_source */
+      {build.three_way_partition_kernel, d_in.value_type.size, d_in.value_type.alignment},
       /* launcher_factory */ cub::detail::CudaDriverLauncherFactory{cu_device, build.cc});
 
     error = static_cast<CUresult>(exec_status);
@@ -506,7 +453,6 @@ try
   }
   std::unique_ptr<char[]> payload(reinterpret_cast<char*>(bld_ptr->payload));
   std::free(bld_ptr->runtime_policy);
-  std::unique_ptr<char[]> init_name(bld_ptr->three_way_partition_init_kernel_lowered_name);
   std::unique_ptr<char[]> kernel_name(bld_ptr->three_way_partition_kernel_lowered_name);
   if (bld_ptr->library != nullptr)
   {
@@ -626,7 +572,6 @@ try
   write_header(w, CCCL_SERIALIZATION_ALGO_THREE_WAY_PARTITION, build_ptr->payload_kind, build_ptr->cc);
   w.write_blob(build_ptr->payload, build_ptr->payload_size);
   w.write_blob(build_ptr->runtime_policy, build_ptr->runtime_policy_size);
-  w.write_cstring(build_ptr->three_way_partition_init_kernel_lowered_name);
   w.write_cstring(build_ptr->three_way_partition_kernel_lowered_name);
   w.release(out_buf, out_size);
   return CUDA_SUCCESS;
@@ -664,29 +609,26 @@ try
     throw std::runtime_error("serialization blob: empty payload");
   }
 
-  std::unique_ptr<cub::detail::three_way_partition::policy_selector, decltype(&std::free)> policy(
-    static_cast<cub::detail::three_way_partition::policy_selector*>(
-      std::malloc(sizeof(cub::detail::three_way_partition::policy_selector))),
-    std::free);
+  using policy_t = cub::ThreeWayPartitionPolicy;
+  std::unique_ptr<policy_t, decltype(&std::free)> policy(
+    static_cast<policy_t*>(std::malloc(sizeof(policy_t))), std::free);
   if (!policy)
   {
     return CUDA_ERROR_OUT_OF_MEMORY;
   }
-  r.read_into(policy.get(), sizeof(cub::detail::three_way_partition::policy_selector));
+  r.read_into(policy.get(), sizeof(policy_t));
 
-  std::unique_ptr<char[]> n_init{r.read_cstring_dup()};
   std::unique_ptr<char[]> n_kernel{r.read_cstring_dup()};
 
   cccl_device_three_way_partition_build_result_t result{};
-  result.cc                                           = static_cast<int>(h.cc);
-  result.payload_kind                                 = static_cast<cccl_payload_kind_t>(h.payload_kind);
-  result.payload                                      = payload_owner.release();
-  result.payload_size                                 = payload_size;
-  result.runtime_policy                               = policy.release();
-  result.runtime_policy_size                          = sizeof(cub::detail::three_way_partition::policy_selector);
-  result.three_way_partition_init_kernel_lowered_name = n_init.release();
-  result.three_way_partition_kernel_lowered_name      = n_kernel.release();
-  *build_ptr                                          = result;
+  result.cc                                      = static_cast<int>(h.cc);
+  result.payload_kind                            = static_cast<cccl_payload_kind_t>(h.payload_kind);
+  result.payload                                 = payload_owner.release();
+  result.payload_size                            = payload_size;
+  result.runtime_policy                          = policy.release();
+  result.runtime_policy_size                     = sizeof(policy_t);
+  result.three_way_partition_kernel_lowered_name = n_kernel.release();
+  *build_ptr                                     = result;
   return CUDA_SUCCESS;
 }
 catch (const std::exception& exc)

@@ -13,40 +13,46 @@
 
 #include <cstdint>
 
-#include <look_back_helper.cuh> // IWYU pragma: keep
 #include <nvbench_helper.cuh>
 
 #if !TUNE_BASE
-#  include <cub/block/block_load.cuh>
-#  include <cub/block/block_scan.cuh>
 #  include <cub/device/dispatch/tuning/tuning_select_if.cuh>
-#  include <cub/thread/thread_load.cuh>
 
 #  include <cuda/__device/compute_capability.h>
 #endif // !TUNE_BASE
 
-// %RANGE% TUNE_TRANSPOSE trp 0:2:1
-// %RANGE% TUNE_LOAD ld 0:1:1
-// %RANGE% TUNE_ITEMS_PER_THREAD ipt 7:24:1
-// %RANGE% TUNE_THREADS_PER_BLOCK tpb 128:1024:32
-// %RANGE% TUNE_MAGIC_NS ns 0:2048:4
-// %RANGE% TUNE_DELAY_CONSTRUCTOR_ID dcid 0:7:1
-// %RANGE% TUNE_L2_WRITE_LATENCY_NS l2w 0:1200:5
+// %RANGE% TUNE_COMPUTE_WARPS cw 2:16:1
+// %RANGE% TUNE_ITEMS_PER_THREAD ipt 4:32:1
+// %RANGE% TUNE_STAGES stg 1:4:1
+// %RANGE% TUNE_LOOKAHEAD_ITEMS_PER_THREAD lipt 1:8:1
+// 0: direct, 1: vectorized, 2: bulk
+// %RANGE% TUNE_COPY cpy 0:2:1
+// %RANGE% TUNE_L2_PREFETCH_KB l2p 0:64:4
+// %RANGE% TUNE_L1_PREFETCH l1p 0:1:1
+// %RANGE% TUNE_EVICT_FIRST ef 0:1:1
+// 0: counter, 1: launch control
+// %RANGE% TUNE_CLAIM clm 0:1:1
+// %RANGE% TUNE_CLAIM_TILES ct 1:2:1
 
 #if !TUNE_BASE
 template <typename InputT>
 struct bench_policy_selector
 {
-  [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability) const -> cub::SelectPolicy
+  [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability cc) const -> cub::SelectPolicy
   {
-    return {cub::SelectAlgorithm::lookback,
-            {TUNE_THREADS_PER_BLOCK,
-             TUNE_ITEMS_PER_THREAD,
-             (TUNE_TRANSPOSE == 0 ? cub::BLOCK_LOAD_DIRECT
-                                  : (TUNE_TRANSPOSE == 1 ? cub::BLOCK_LOAD_WARP_TRANSPOSE : cub::BLOCK_LOAD_VECTORIZE)),
-             (TUNE_LOAD == 0 ? cub::LOAD_DEFAULT : cub::LOAD_CA),
-             cub::BLOCK_SCAN_WARP_SCANS,
-             lookback_delay_policy}};
+    // The parameters replace the tuning of the library, which stays in charge of the claims per locality domain
+    auto policy                       = cub::detail::select::lookahead_policy_selector_from_types<InputT>{}(cc);
+    policy.lookahead.compute_warps    = TUNE_COMPUTE_WARPS;
+    policy.lookahead.items_per_thread = TUNE_ITEMS_PER_THREAD;
+    policy.lookahead.stages           = TUNE_STAGES;
+    policy.lookahead.lookahead_items_per_thread = TUNE_LOOKAHEAD_ITEMS_PER_THREAD;
+    policy.lookahead.copy                       = static_cast<cub::SelectLookaheadCopy>(TUNE_COPY);
+    policy.lookahead.l2_prefetch_bytes          = TUNE_L2_PREFETCH_KB * 1024;
+    policy.lookahead.l1_prefetch                = TUNE_L1_PREFETCH != 0;
+    policy.lookahead.evict_first                = TUNE_EVICT_FIRST != 0;
+    policy.lookahead.claim                      = static_cast<cub::SelectLookaheadClaim>(TUNE_CLAIM);
+    policy.lookahead.claim_tiles                = TUNE_CLAIM_TILES;
+    return policy;
   }
 };
 #endif // !TUNE_BASE

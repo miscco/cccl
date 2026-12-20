@@ -613,8 +613,6 @@ C2H_TEST("ThreeWayPartition build result has serialization metadata populated", 
   CHECK(build.payload_size > 0);
   CHECK(build.runtime_policy != nullptr);
   CHECK(build.runtime_policy_size > 0);
-  REQUIRE(build.three_way_partition_init_kernel_lowered_name != nullptr);
-  CHECK(build.three_way_partition_init_kernel_lowered_name[0] != '\0');
   REQUIRE(build.three_way_partition_kernel_lowered_name != nullptr);
   CHECK(build.three_way_partition_kernel_lowered_name[0] != '\0');
 
@@ -661,14 +659,12 @@ C2H_TEST("ThreeWayPartition compile/load round-trip", "[three_way_partition][ser
 
   REQUIRE((build.payload != nullptr && build.payload_kind == CCCL_PAYLOAD_CUBIN));
   REQUIRE(build.payload_size > 0);
-  REQUIRE(build.three_way_partition_init_kernel_lowered_name != nullptr);
   REQUIRE(build.three_way_partition_kernel_lowered_name != nullptr);
   CHECK(build.library == nullptr);
-  CHECK(build.three_way_partition_init_kernel == nullptr);
+  CHECK(build.three_way_partition_kernel == nullptr);
 
   REQUIRE(CUDA_SUCCESS == cccl_device_three_way_partition_load(&build));
   REQUIRE(build.library != nullptr);
-  CHECK(build.three_way_partition_init_kernel != nullptr);
   CHECK(build.three_way_partition_kernel != nullptr);
 
   constexpr std::size_t n    = 16;

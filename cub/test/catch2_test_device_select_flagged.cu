@@ -3,7 +3,6 @@
 
 #include "insert_nested_NVTX_range_guard.h"
 
-#include <cub/detail/prefetch.cuh> // IWYU pragma: keep
 #include <cub/device/device_select.cuh>
 #include <cub/device/dispatch/dispatch_common.cuh> // IWYU pragma: keep
 #include <cub/device/dispatch/tuning/tuning_select_if.cuh> // IWYU pragma: keep
@@ -271,30 +270,31 @@ CUB_TEST("DeviceSelect::Flagged works with user provided memory and environment"
 #endif // TEST_LAUNCH == 0
 
 #if TEST_LAUNCH == 0
-template <cub::detail::LoadPrefetch Prefetch, cub::SelectImpl SelectionOpt>
-struct flagged_prefetch_policy_selector
+template <cub::SelectLookaheadCopy Copy>
+struct flagged_copy_policy_selector
 {
   [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability cc) const -> cub::SelectPolicy
   {
-    auto policy = cub::detail::select::policy_selector_from_types<int*, int*, int*, int, SelectionOpt>{}(cc);
-    policy.lookback._load_prefetch = Prefetch;
+    auto policy           = cub::detail::select::lookahead_policy_selector_from_types<int>{}(cc);
+    policy.lookahead.copy = Copy;
     return policy;
   }
 };
 
-using prefetch_policies =
-  c2h::enum_type_list<cub::detail::LoadPrefetch, cub::detail::LoadPrefetch::l2, cub::detail::LoadPrefetch::bulk_l2>;
+// Every compute capability supports these two. The default tuning covers bulk copies where they are available.
+using copy_policies =
+  c2h::enum_type_list<cub::SelectLookaheadCopy, cub::SelectLookaheadCopy::direct, cub::SelectLookaheadCopy::vectorized>;
 
 using selection_policies =
   c2h::enum_type_list<cub::SelectImpl, cub::SelectImpl::Select, cub::SelectImpl::SelectPotentiallyInPlace>;
 
-CUB_TEST("DeviceSelect::Flagged works with explicit prefetch policies",
-         "[device][select_flagged][prefetch]",
+CUB_TEST("DeviceSelect::Flagged works with explicit copy policies",
+         "[device][select_flagged][copy]",
          CUB_SMALL,
-         prefetch_policies,
+         copy_policies,
          selection_policies)
 {
-  constexpr auto prefetch     = c2h::get<0, TestType>::value;
+  constexpr auto copy         = c2h::get<0, TestType>::value;
   constexpr auto selection_op = c2h::get<1, TestType>::value;
   constexpr int num_items     = 100003;
 
@@ -312,7 +312,7 @@ CUB_TEST("DeviceSelect::Flagged works with explicit prefetch policies",
   int* const d_in               = thrust::raw_pointer_cast(in.data());
   int* const d_flags            = thrust::raw_pointer_cast(flags.data());
   int* const d_num_selected_out = thrust::raw_pointer_cast(num_selected_out.data());
-  const auto tuned_execution    = cuda::execution::tune(flagged_prefetch_policy_selector<prefetch, selection_op>{});
+  const auto tuned_execution    = cuda::execution::tune(flagged_copy_policy_selector<copy>{});
 
   if constexpr (selection_op == cub::SelectImpl::SelectPotentiallyInPlace)
   {

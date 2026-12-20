@@ -39,6 +39,7 @@
 #include "util/errors.h"
 #include "util/indirect_arg.h"
 #include "util/nvjitlink.h"
+#include "util/select_lookahead.h"
 #include "util/serialization.h"
 #include "util/types.h"
 #include <cccl/c/segmented_sort.h>
@@ -324,17 +325,6 @@ struct segmented_sort_kernel_source
   }
 };
 
-std::string get_three_way_partition_init_kernel_name()
-{
-  static constexpr std::string_view scan_tile_state_t = "cub::detail::three_way_partition::ScanTileStateT";
-
-  static constexpr std::string_view num_selected_it_t = "cub::detail::segmented_sort::local_segment_index_t*";
-
-  return std::format("cub::detail::three_way_partition::DeviceThreeWayPartitionInitKernel<{0}, {1}>",
-                     scan_tile_state_t, // 0
-                     num_selected_it_t); // 1
-}
-
 std::string get_three_way_partition_kernel_name(std::string_view large_selector_t, std::string_view small_selector_t)
 {
   std::string policy_selector_t;
@@ -347,48 +337,20 @@ std::string get_three_way_partition_kernel_name(std::string_view large_selector_
   static constexpr std::string_view unselected_out_it_t =
     "thrust::reverse_iterator<cub::detail::segmented_sort::local_segment_index_t*>";
   static constexpr std::string_view num_selected_it_t = "cub::detail::segmented_sort::local_segment_index_t*";
-  static constexpr std::string_view scan_tile_state_t = "cub::detail::three_way_partition::ScanTileStateT";
-  std::string offset_t;
-  check(cccl_type_name_from_nvrtc<OffsetT>(&offset_t));
+  static constexpr std::string_view offset_t =
+    "cub::detail::choose_signed_offset<cub::detail::segmented_sort::global_segment_offset_t>::type";
 
-  static constexpr std::string_view per_partition_offset_t = "cub::detail::three_way_partition::per_partition_offset_t";
-  static constexpr std::string_view streaming_context_t =
-    "cub::detail::three_way_partition::streaming_context_t<cub::detail::segmented_sort::global_segment_offset_t>";
-
-  return std::format(
-    "cub::detail::three_way_partition::DeviceThreeWayPartitionKernel<{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, "
-    "{10}>",
-    policy_selector_t, // 0 (PolicySelector)
-    input_it_t, // 1 (InputIteratorT)
-    first_out_it_t, // 2 (FirstOutputIteratorT)
-    second_out_it_t, // 3 (SecondOutputIteratorT)
-    unselected_out_it_t, // 4 (UnselectedOutputIteratorT)
-    num_selected_it_t, // 5 (NumSelectedIteratorT)
-    scan_tile_state_t, // 6 (ScanTileStateT)
-    large_selector_t, // 7 (SelectFirstPartOp)
-    small_selector_t, // 8 (SelectSecondPartOp)
-    per_partition_offset_t, // 9 (OffsetT)
-    streaming_context_t); // 10 (StreamingContextT)
+  return cccl::detail::three_way_partition_kernel_name(
+    policy_selector_t,
+    input_it_t,
+    first_out_it_t,
+    second_out_it_t,
+    unselected_out_it_t,
+    num_selected_it_t,
+    large_selector_t,
+    small_selector_t,
+    offset_t);
 }
-
-struct partition_kernel_source
-{
-  cccl_device_segmented_sort_build_result_t& build;
-
-  CUkernel ThreeWayPartitionInitKernel() const
-  {
-    return build.three_way_partition_init_kernel;
-  }
-  CUkernel ThreeWayPartitionKernel() const
-  {
-    return build.three_way_partition_kernel;
-  }
-
-  std::size_t OffsetSize() const
-  {
-    return build.offset_type.size;
-  }
-};
 } // namespace segmented_sort
 
 struct segmented_sort_keys_input_iterator_tag;
@@ -531,24 +493,16 @@ try
     key_t, // 0
     value_t); // 1
 
-  const auto partition_policy_sel = cub::detail::three_way_partition::policy_selector{
-    cub::detail::classify_type<cub::detail::segmented_sort::local_segment_index_t>,
-    int{sizeof(cub::detail::segmented_sort::local_segment_index_t)},
-    int{sizeof(cub::detail::three_way_partition::per_partition_offset_t)}};
-
-  // TODO(bgruber): drop this if tuning policies become formattable
-  std::stringstream partition_policy_sel_str;
-  partition_policy_sel_str << partition_policy_sel(cuda::compute_capability{cc_major, cc_minor});
-
-  const auto three_way_partition_policy_expr = std::format(
-    "cub::detail::three_way_partition::policy_selector_from_types<cub::detail::segmented_sort::local_segment_index_t, "
-    "cub::detail::three_way_partition::per_partition_offset_t>");
+  // The tuning of the partition is selected here and baked into the translation unit: NVRTC would select its own,
+  // which the launch could not know
+  const cub::ThreeWayPartitionPolicy partition_policy = cccl::detail::three_way_partition_policy_for_jit(
+    cuda::compute_capability{cc_major, cc_minor}, int{sizeof(cub::detail::segmented_sort::local_segment_index_t)});
 
   const std::string final_src = std::format(
     R"XXX(
 #include <cub/device/dispatch/kernels/kernel_segmented_sort.cuh>
 #include <cub/device/dispatch/tuning/tuning_segmented_sort.cuh>
-#include <cub/device/dispatch/kernels/kernel_three_way_partition.cuh>
+#include <cub/device/dispatch/kernels/kernel_three_way_partition_lookahead.cuh>
 #include <cub/device/dispatch/tuning/tuning_three_way_partition.cuh>
 
 {0}
@@ -570,17 +524,13 @@ struct __align__({4}) items_storage_t {{
 {9}
 {10}
 using device_segmented_sort_policy_selector = {11};
-using device_three_way_partition_policy_selector = {13};
 using namespace cub;
 using namespace cub::detail;
 using namespace cub::detail::segmented_sort;
-using namespace cub::detail::three_way_partition;
 static_assert(
   device_segmented_sort_policy_selector()(current_tuning_cc()) == {12},
   "Host generated and JIT compiled policy mismatch");
-static_assert(
-  device_three_way_partition_policy_selector()(current_tuning_cc()) == {14},
-  "Host generated and JIT compiled three-way partition policy mismatch");
+{13}
 )XXX",
     jit_template_header_contents, // 0
     keys_in_it.value_type.size, // 1
@@ -595,8 +545,8 @@ static_assert(
     small_selector_src, // 10
     segmented_sort_policy_expr, // 11
     segmented_sort_policy_sel_str.view(), // 12
-    three_way_partition_policy_expr, // 13
-    partition_policy_sel_str.view()); // 14
+    cccl::detail::three_way_partition_policy_selector_source(
+      "device_three_way_partition_policy_selector", partition_policy)); // 13
 
 #if false // CCCL_DEBUGGING_SWITCH
   fflush(stderr);
@@ -627,15 +577,12 @@ static_assert(
   std::string segmented_sort_kernel_large_name = segmented_sort::get_device_segmented_sort_kernel_large_name(
     start_offset_iterator_name, end_offset_iterator_name, key_t, value_t, sort_order);
 
-  std::string three_way_partition_init_kernel_name = segmented_sort::get_three_way_partition_init_kernel_name();
-
   std::string three_way_partition_kernel_name =
     segmented_sort::get_three_way_partition_kernel_name(large_selector_name, small_selector_name);
 
   std::string segmented_sort_fallback_kernel_lowered_name;
   std::string segmented_sort_kernel_small_lowered_name;
   std::string segmented_sort_kernel_large_lowered_name;
-  std::string three_way_partition_init_kernel_lowered_name;
   std::string three_way_partition_kernel_lowered_name;
 
   // Collect all LTO-IRs to be linked.
@@ -660,13 +607,11 @@ static_assert(
       ->add_expression({segmented_sort_fallback_kernel_name})
       ->add_expression({segmented_sort_kernel_small_name})
       ->add_expression({segmented_sort_kernel_large_name})
-      ->add_expression({three_way_partition_init_kernel_name})
       ->add_expression({three_way_partition_kernel_name})
       ->compile_program({args.data(), args.size()})
       ->get_name({segmented_sort_fallback_kernel_name, segmented_sort_fallback_kernel_lowered_name})
       ->get_name({segmented_sort_kernel_small_name, segmented_sort_kernel_small_lowered_name})
       ->get_name({segmented_sort_kernel_large_name, segmented_sort_kernel_large_lowered_name})
-      ->get_name({three_way_partition_init_kernel_name, three_way_partition_init_kernel_lowered_name})
       ->get_name({three_way_partition_kernel_name, three_way_partition_kernel_lowered_name})
       ->link_program()
       ->add_link_list(linkable_list)
@@ -680,9 +625,8 @@ static_assert(
     }
   };
   static_assert(::cuda::is_trivially_copyable_v<cub::detail::segmented_sort::policy_selector>);
-  static_assert(::cuda::is_trivially_copyable_v<cub::detail::three_way_partition::policy_selector>);
   const size_t sort_policy_size      = sizeof(policy_sel);
-  const size_t partition_policy_size = sizeof(partition_policy_sel);
+  const size_t partition_policy_size = sizeof(partition_policy);
   std::unique_ptr<void, free_deleter> sort_policy_ptr(std::malloc(sort_policy_size));
   if (!sort_policy_ptr)
   {
@@ -694,11 +638,10 @@ static_assert(
     return CUDA_ERROR_OUT_OF_MEMORY;
   }
   std::memcpy(sort_policy_ptr.get(), &policy_sel, sizeof(policy_sel));
-  std::memcpy(partition_policy_ptr.get(), &partition_policy_sel, sizeof(partition_policy_sel));
+  std::memcpy(partition_policy_ptr.get(), &partition_policy, sizeof(partition_policy));
   auto fallback_name   = std::unique_ptr<char[]>(duplicate_c_string(segmented_sort_fallback_kernel_lowered_name));
   auto small_name      = std::unique_ptr<char[]>(duplicate_c_string(segmented_sort_kernel_small_lowered_name));
   auto large_name      = std::unique_ptr<char[]>(duplicate_c_string(segmented_sort_kernel_large_lowered_name));
-  auto twp_init_name   = std::unique_ptr<char[]>(duplicate_c_string(three_way_partition_init_kernel_lowered_name));
   auto twp_kernel_name = std::unique_ptr<char[]>(duplicate_c_string(three_way_partition_kernel_lowered_name));
 
   build_ptr->cc          = cc_major * 10 + cc_minor;
@@ -706,12 +649,11 @@ static_assert(
   build_ptr->offset_type = cccl_type_info{sizeof(OffsetT), alignof(OffsetT), cccl_type_enum::CCCL_INT64};
   build_ptr->order       = sort_order;
   // Zero-init fields set by _load, not _compile.
-  build_ptr->library                         = nullptr;
-  build_ptr->segmented_sort_fallback_kernel  = nullptr;
-  build_ptr->segmented_sort_kernel_small     = nullptr;
-  build_ptr->segmented_sort_kernel_large     = nullptr;
-  build_ptr->three_way_partition_init_kernel = nullptr;
-  build_ptr->three_way_partition_kernel      = nullptr;
+  build_ptr->library                        = nullptr;
+  build_ptr->segmented_sort_fallback_kernel = nullptr;
+  build_ptr->segmented_sort_kernel_small    = nullptr;
+  build_ptr->segmented_sort_kernel_large    = nullptr;
+  build_ptr->three_way_partition_kernel     = nullptr;
 
   build_ptr->large_segments_selector_op = large_selector_op.release();
   build_ptr->small_segments_selector_op = small_selector_op.release();
@@ -719,15 +661,14 @@ static_assert(
   build_ptr->payload_size               = result.size;
   build_ptr->payload_kind               = CCCL_PAYLOAD_CUBIN;
 
-  build_ptr->runtime_policy                               = sort_policy_ptr.release();
-  build_ptr->runtime_policy_size                          = sort_policy_size;
-  build_ptr->partition_runtime_policy                     = partition_policy_ptr.release();
-  build_ptr->partition_runtime_policy_size                = partition_policy_size;
-  build_ptr->segmented_sort_fallback_kernel_lowered_name  = fallback_name.release();
-  build_ptr->segmented_sort_kernel_small_lowered_name     = small_name.release();
-  build_ptr->segmented_sort_kernel_large_lowered_name     = large_name.release();
-  build_ptr->three_way_partition_init_kernel_lowered_name = twp_init_name.release();
-  build_ptr->three_way_partition_kernel_lowered_name      = twp_kernel_name.release();
+  build_ptr->runtime_policy                              = sort_policy_ptr.release();
+  build_ptr->runtime_policy_size                         = sort_policy_size;
+  build_ptr->partition_runtime_policy                    = partition_policy_ptr.release();
+  build_ptr->partition_runtime_policy_size               = partition_policy_size;
+  build_ptr->segmented_sort_fallback_kernel_lowered_name = fallback_name.release();
+  build_ptr->segmented_sort_kernel_small_lowered_name    = small_name.release();
+  build_ptr->segmented_sort_kernel_large_lowered_name    = large_name.release();
+  build_ptr->three_way_partition_kernel_lowered_name     = twp_kernel_name.release();
 
   return CUDA_SUCCESS;
 }
@@ -750,7 +691,6 @@ try
       || build->payload_kind != CCCL_PAYLOAD_CUBIN || invalid_name(build->segmented_sort_fallback_kernel_lowered_name)
       || invalid_name(build->segmented_sort_kernel_small_lowered_name)
       || invalid_name(build->segmented_sort_kernel_large_lowered_name)
-      || invalid_name(build->three_way_partition_init_kernel_lowered_name)
       || invalid_name(build->three_way_partition_kernel_lowered_name))
   {
     return CUDA_ERROR_INVALID_VALUE;
@@ -768,8 +708,6 @@ try
       &build->segmented_sort_kernel_small, build->library, build->segmented_sort_kernel_small_lowered_name));
     check(cuLibraryGetKernel(
       &build->segmented_sort_kernel_large, build->library, build->segmented_sort_kernel_large_lowered_name));
-    check(cuLibraryGetKernel(
-      &build->three_way_partition_init_kernel, build->library, build->three_way_partition_init_kernel_lowered_name));
     check(cuLibraryGetKernel(
       &build->three_way_partition_kernel, build->library, build->three_way_partition_kernel_lowered_name));
   }
@@ -911,6 +849,14 @@ CUresult cccl_device_segmented_sort_impl(
     segmented_sort::selector_state_t large_selector_state{};
     segmented_sort::selector_state_t small_selector_state{};
 
+    if (build.partition_runtime_policy == nullptr
+        || build.partition_runtime_policy_size != sizeof(cub::ThreeWayPartitionPolicy))
+    {
+      throw std::runtime_error("segmented sort build result without the tuning of its partition kernel");
+    }
+    const auto& partition_policy = *static_cast<const cub::ThreeWayPartitionPolicy*>(build.partition_runtime_policy);
+    using local_segment_index_t  = cub::detail::segmented_sort::local_segment_index_t;
+
     auto exec_status = cub::detail::segmented_sort::dispatch<Order, OffsetT>(
       d_temp_storage,
       *temp_storage_bytes,
@@ -925,10 +871,12 @@ CUresult cccl_device_segmented_sort_impl(
       /* policy_selector */
       *static_cast<cub::detail::segmented_sort::policy_selector*>(build.runtime_policy),
       /* partition_policy_selector */
-      *static_cast<cub::detail::three_way_partition::policy_selector*>(build.partition_runtime_policy),
+      cccl::detail::three_way_partition_fixed_policy_selector{partition_policy},
       /* kernel_source */
       segmented_sort::segmented_sort_kernel_source{build, &large_selector_state, &small_selector_state},
-      /* partition_kernel_source */ segmented_sort::partition_kernel_source{build},
+      /* partition_kernel_source */
+      cccl::detail::three_way_partition_kernel_source{
+        build.three_way_partition_kernel, sizeof(local_segment_index_t), alignof(local_segment_index_t)},
       /* launcher_factory */ cub::detail::CudaDriverLauncherFactory{cu_device, build.cc});
 
     *selector = d_keys_double_buffer.selector;
@@ -1006,12 +954,10 @@ try
   // Clean up the runtime policies
   std::free(build_ptr->runtime_policy);
   std::free(build_ptr->partition_runtime_policy);
-  for (char* p :
-       {build_ptr->segmented_sort_fallback_kernel_lowered_name,
-        build_ptr->segmented_sort_kernel_small_lowered_name,
-        build_ptr->segmented_sort_kernel_large_lowered_name,
-        build_ptr->three_way_partition_init_kernel_lowered_name,
-        build_ptr->three_way_partition_kernel_lowered_name})
+  for (char* p : {build_ptr->segmented_sort_fallback_kernel_lowered_name,
+                  build_ptr->segmented_sort_kernel_small_lowered_name,
+                  build_ptr->segmented_sort_kernel_large_lowered_name,
+                  build_ptr->three_way_partition_kernel_lowered_name})
   {
     delete[] p;
   }
@@ -1172,7 +1118,6 @@ try
   w.write_cstring(build_ptr->segmented_sort_fallback_kernel_lowered_name);
   w.write_cstring(build_ptr->segmented_sort_kernel_small_lowered_name);
   w.write_cstring(build_ptr->segmented_sort_kernel_large_lowered_name);
-  w.write_cstring(build_ptr->three_way_partition_init_kernel_lowered_name);
   w.write_cstring(build_ptr->three_way_partition_kernel_lowered_name);
   w.release(out_buf, out_size);
   return CUDA_SUCCESS;
@@ -1244,12 +1189,11 @@ try
   }
 
   std::unique_ptr<cub::detail::segmented_sort::policy_selector, decltype(&std::free)> sort_policy(nullptr, std::free);
-  std::unique_ptr<cub::detail::three_way_partition::policy_selector, decltype(&std::free)> partition_policy(
-    nullptr, std::free);
+  using partition_policy_t = cub::ThreeWayPartitionPolicy;
+  std::unique_ptr<partition_policy_t, decltype(&std::free)> partition_policy(nullptr, std::free);
   std::unique_ptr<char[]> n_fb;
   std::unique_ptr<char[]> n_small;
   std::unique_ptr<char[]> n_large;
-  std::unique_ptr<char[]> n_init;
   std::unique_ptr<char[]> n_part;
   try
   {
@@ -1260,17 +1204,15 @@ try
       throw std::bad_alloc{};
     }
     r.read_into(sort_policy.get(), sizeof(cub::detail::segmented_sort::policy_selector));
-    partition_policy.reset(static_cast<cub::detail::three_way_partition::policy_selector*>(
-      std::malloc(sizeof(cub::detail::three_way_partition::policy_selector))));
+    partition_policy.reset(static_cast<partition_policy_t*>(std::malloc(sizeof(partition_policy_t))));
     if (!partition_policy)
     {
       throw std::bad_alloc{};
     }
-    r.read_into(partition_policy.get(), sizeof(cub::detail::three_way_partition::policy_selector));
+    r.read_into(partition_policy.get(), sizeof(partition_policy_t));
     n_fb.reset(r.read_cstring_dup());
     n_small.reset(r.read_cstring_dup());
     n_large.reset(r.read_cstring_dup());
-    n_init.reset(r.read_cstring_dup());
     n_part.reset(r.read_cstring_dup());
   }
   catch (...)
@@ -1281,25 +1223,24 @@ try
   }
 
   cccl_device_segmented_sort_build_result_t result{};
-  result.cc                                           = static_cast<int>(h.cc);
-  result.payload_kind                                 = static_cast<cccl_payload_kind_t>(h.payload_kind);
-  result.key_type                                     = key_t;
-  result.offset_type                                  = offset_t;
-  result.order                                        = order;
-  result.large_segments_selector_op                   = large_op;
-  result.small_segments_selector_op                   = small_op;
-  result.payload                                      = payload_owner.release();
-  result.payload_size                                 = payload_size;
-  result.runtime_policy                               = sort_policy.release();
-  result.runtime_policy_size                          = sizeof(cub::detail::segmented_sort::policy_selector);
-  result.partition_runtime_policy                     = partition_policy.release();
-  result.partition_runtime_policy_size                = sizeof(cub::detail::three_way_partition::policy_selector);
-  result.segmented_sort_fallback_kernel_lowered_name  = n_fb.release();
-  result.segmented_sort_kernel_small_lowered_name     = n_small.release();
-  result.segmented_sort_kernel_large_lowered_name     = n_large.release();
-  result.three_way_partition_init_kernel_lowered_name = n_init.release();
-  result.three_way_partition_kernel_lowered_name      = n_part.release();
-  *build_ptr                                          = result;
+  result.cc                                          = static_cast<int>(h.cc);
+  result.payload_kind                                = static_cast<cccl_payload_kind_t>(h.payload_kind);
+  result.key_type                                    = key_t;
+  result.offset_type                                 = offset_t;
+  result.order                                       = order;
+  result.large_segments_selector_op                  = large_op;
+  result.small_segments_selector_op                  = small_op;
+  result.payload                                     = payload_owner.release();
+  result.payload_size                                = payload_size;
+  result.runtime_policy                              = sort_policy.release();
+  result.runtime_policy_size                         = sizeof(cub::detail::segmented_sort::policy_selector);
+  result.partition_runtime_policy                    = partition_policy.release();
+  result.partition_runtime_policy_size               = sizeof(partition_policy_t);
+  result.segmented_sort_fallback_kernel_lowered_name = n_fb.release();
+  result.segmented_sort_kernel_small_lowered_name    = n_small.release();
+  result.segmented_sort_kernel_large_lowered_name    = n_large.release();
+  result.three_way_partition_kernel_lowered_name     = n_part.release();
+  *build_ptr                                         = result;
   return CUDA_SUCCESS;
 }
 catch (const std::exception& exc)

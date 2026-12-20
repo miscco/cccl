@@ -351,13 +351,11 @@ struct SelectPolicySelector
 {
   __host__ __device__ constexpr auto operator()(cuda::compute_capability cc) const -> cub::SelectPolicy
   {
-    return {.algorithm = cub::SelectAlgorithm::lookback,
-            .lookback  = {.threads_per_block = 128,
-                          .items_per_thread  = cc > cuda::compute_capability{9, 0} ? 16 : 10,
-                          .load_algorithm    = cub::BLOCK_LOAD_DIRECT,
-                          .load_modifier     = cub::LOAD_DEFAULT,
-                          .scan_algorithm    = cub::BLOCK_SCAN_WARP_SCANS,
-                          .lookback_delay    = {cub::LookbackDelayAlgorithm::fixed_delay, 350, 450}}};
+    return {.algorithm = cub::SelectAlgorithm::lookahead,
+            .lookahead = {.compute_warps    = 8,
+                          .items_per_thread = cc > cuda::compute_capability{9, 0} ? 24 : 16,
+                          .stages           = 2,
+                          .copy             = cub::SelectLookaheadCopy::vectorized}};
   }
 };
 // example-end select-if-policy-selector

@@ -38,7 +38,6 @@ typedef struct cccl_device_segmented_sort_build_result_t
   CUkernel segmented_sort_fallback_kernel;
   CUkernel segmented_sort_kernel_small;
   CUkernel segmented_sort_kernel_large;
-  CUkernel three_way_partition_init_kernel;
   CUkernel three_way_partition_kernel;
   void* runtime_policy;
   size_t runtime_policy_size;
@@ -48,7 +47,6 @@ typedef struct cccl_device_segmented_sort_build_result_t
   char* segmented_sort_fallback_kernel_lowered_name;
   char* segmented_sort_kernel_small_lowered_name;
   char* segmented_sort_kernel_large_lowered_name;
-  char* three_way_partition_init_kernel_lowered_name;
   char* three_way_partition_kernel_lowered_name;
 } cccl_device_segmented_sort_build_result_t;
 

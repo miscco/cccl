@@ -29,9 +29,8 @@
 #include <cub/detail/sync_stream.cuh>
 #include <cub/detail/temporary_storage.cuh>
 #include <cub/device/dispatch/dispatch_common.cuh>
-#include <cub/device/dispatch/dispatch_three_way_partition.cuh>
+#include <cub/device/dispatch/dispatch_three_way_partition_lookahead.cuh>
 #include <cub/device/dispatch/kernels/kernel_segmented_sort.cuh>
-#include <cub/device/dispatch/kernels/kernel_three_way_partition.cuh>
 #include <cub/device/dispatch/tuning/tuning_segmented_sort.cuh>
 #include <cub/device/dispatch/tuning/tuning_three_way_partition.cuh>
 #include <cub/thread/thread_load.cuh>
@@ -361,21 +360,17 @@ template <
     BeginOffsetIteratorT,
     EndOffsetIteratorT,
     OffsetT>,
-  typename PartitionPolicyHub = detail::three_way_partition::policy_hub<
-    cub::detail::it_value_t<THRUST_NS_QUALIFIER::counting_iterator<cub::detail::segmented_sort::local_segment_index_t>>,
-    detail::three_way_partition::per_partition_offset_t>,
-  typename PartitionKernelSource = detail::three_way_partition::DeviceThreeWayPartitionKernelSource<
-    detail::three_way_partition::policy_selector_from_hub<PartitionPolicyHub>,
+  typename PartitionPolicySelector =
+    detail::three_way_partition::lookahead_policy_selector_from_types<cub::detail::segmented_sort::local_segment_index_t>,
+  typename PartitionKernelSource = detail::select::lookahead::three_way_partition_kernel_source_t<
+    PartitionPolicySelector,
     THRUST_NS_QUALIFIER::counting_iterator<cub::detail::segmented_sort::local_segment_index_t>,
     cub::detail::segmented_sort::local_segment_index_t*,
     cub::detail::segmented_sort::local_segment_index_t*,
     ::cuda::std::reverse_iterator<cub::detail::segmented_sort::local_segment_index_t*>,
     cub::detail::segmented_sort::local_segment_index_t*,
-    detail::three_way_partition::ScanTileStateT,
     cub::detail::segmented_sort::LargeSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
     cub::detail::segmented_sort::SmallSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
-    detail::three_way_partition::per_partition_offset_t,
-    detail::three_way_partition::streaming_context_t<cub::detail::segmented_sort::global_segment_offset_t>,
     detail::choose_signed_offset<cub::detail::segmented_sort::global_segment_offset_t>::type>,
   typename KernelLauncherFactory = CUB_DETAIL_DEFAULT_KERNEL_LAUNCHER_FACTORY>
 struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") DispatchSegmentedSort
@@ -443,8 +438,6 @@ struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") Dis
   PartitionKernelSource partition_kernel_source;
 
   KernelLauncherFactory launcher_factory;
-
-  typename PartitionPolicyHub::MaxPolicy partition_max_policy;
 
   template <typename ActivePolicyT>
   CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t Invoke(ActivePolicyT policy = {})
@@ -521,20 +514,8 @@ struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") Dis
 
       // We call partition through dispatch instead of device because c.parallel needs to be able to call the kernel.
       // This approach propagates the type erasure to partition.
-      using ChooseOffsetT                = detail::choose_signed_offset<global_segment_offset_t>;
-      using PartitionOffsetT             = ChooseOffsetT::type;
-      using DispatchThreeWayPartitionIfT = cub::detail::three_way_partition::dispatch_three_way_partition_if<
-        THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>,
-        decltype(large_and_medium_segments_indices.get()),
-        decltype(small_segments_indices.get()),
-        decltype(medium_indices_iterator),
-        decltype(group_sizes.get()),
-        decltype(large_segments_selector),
-        decltype(small_segments_selector),
-        PartitionOffsetT,
-        PartitionPolicyHub,
-        PartitionKernelSource,
-        KernelLauncherFactory>;
+      using ChooseOffsetT    = detail::choose_signed_offset<global_segment_offset_t>;
+      using PartitionOffsetT = ChooseOffsetT::type;
 
       // Signed integer type for global offsets
       // Check if the number of items exceeds the range covered by the selected signed offset type
@@ -543,7 +524,7 @@ struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") Dis
         return error;
       }
 
-      DispatchThreeWayPartitionIfT::Dispatch(
+      _CUB::detail::select::lookahead::dispatch_three_way_partition(
         nullptr,
         three_way_partition_temp_storage_bytes,
         THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>(0),
@@ -555,9 +536,9 @@ struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") Dis
         small_segments_selector,
         static_cast<PartitionOffsetT>(max_num_segments_per_invocation),
         stream,
+        PartitionPolicySelector{},
         partition_kernel_source,
-        launcher_factory,
-        partition_max_policy);
+        launcher_factory);
 
       device_partition_temp_storage.grow(three_way_partition_temp_storage_bytes);
     }
@@ -679,8 +660,7 @@ struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") Dis
     return error;
   }
 
-  template <typename MaxPolicyT          = typename PolicyHub::MaxPolicy,
-            typename PartitionMaxPolicyT = typename PartitionPolicyHub::MaxPolicy>
+  template <typename MaxPolicyT = typename PolicyHub::MaxPolicy>
   CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE static cudaError_t Dispatch(
     void* d_temp_storage,
     size_t& temp_storage_bytes,
@@ -695,8 +675,7 @@ struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") Dis
     KernelSource kernel_source                    = {},
     PartitionKernelSource partition_kernel_source = {},
     KernelLauncherFactory launcher_factory        = {},
-    MaxPolicyT max_policy                         = {},
-    PartitionMaxPolicyT partition_max_policy      = {})
+    MaxPolicyT max_policy                         = {})
   {
     // Get PTX version
     int ptx_version = 0;
@@ -719,8 +698,7 @@ struct CCCL_DEPRECATED_BECAUSE("Use the tuning API for DeviceSegmentedSort") Dis
       stream,
       kernel_source,
       partition_kernel_source,
-      launcher_factory,
-      partition_max_policy};
+      launcher_factory};
 
     // Dispatch to chained policy
     return CubDebug(max_policy.Invoke(ptx_version, dispatch));
@@ -795,20 +773,8 @@ private:
 
       // We call partition through dispatch instead of device because c.parallel needs to be able to call the kernel.
       // This approach propagates the type erasure to partition.
-      using ChooseOffsetT                = detail::choose_signed_offset<global_segment_offset_t>;
-      using PartitionOffsetT             = ChooseOffsetT::type;
-      using DispatchThreeWayPartitionIfT = cub::detail::three_way_partition::dispatch_three_way_partition_if<
-        THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>,
-        decltype(large_and_medium_segments_indices.get()),
-        decltype(small_segments_indices.get()),
-        decltype(medium_indices_iterator),
-        decltype(group_sizes.get()),
-        decltype(large_segments_selector),
-        decltype(small_segments_selector),
-        PartitionOffsetT,
-        PartitionPolicyHub,
-        PartitionKernelSource,
-        KernelLauncherFactory>;
+      using ChooseOffsetT    = detail::choose_signed_offset<global_segment_offset_t>;
+      using PartitionOffsetT = ChooseOffsetT::type;
 
       // Signed integer type for global offsets
       // Check if the number of items exceeds the range covered by the selected signed offset type
@@ -817,7 +783,7 @@ private:
         return error;
       }
 
-      if (const auto error = DispatchThreeWayPartitionIfT::Dispatch(
+      if (const auto error = _CUB::detail::select::lookahead::dispatch_three_way_partition(
             device_partition_temp_storage.get(),
             three_way_partition_temp_storage_bytes,
             THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>(0),
@@ -829,9 +795,9 @@ private:
             small_segments_selector,
             static_cast<PartitionOffsetT>(current_num_segments),
             stream,
+            PartitionPolicySelector{},
             partition_kernel_source,
-            launcher_factory,
-            partition_max_policy))
+            launcher_factory))
       {
         return error;
       }
@@ -1046,7 +1012,7 @@ CUB_RUNTIME_FUNCTION _CCCL_VISIBILITY_HIDDEN _CCCL_FORCEINLINE cudaError_t sort_
       return error;
     }
 
-    if (const auto error = _CUB::detail::three_way_partition::dispatch(
+    if (const auto error = _CUB::detail::select::lookahead::dispatch_three_way_partition(
           device_partition_temp_storage.get(),
           three_way_partition_temp_storage_bytes,
           THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>(0),
@@ -1249,21 +1215,17 @@ template <
   typename PolicySelector = policy_selector_from_types<KeyT, ValueT>,
   typename KernelSource =
     DeviceSegmentedSortKernelSource<PolicySelector, Order, KeyT, ValueT, BeginOffsetIteratorT, EndOffsetIteratorT, OffsetT>,
-  typename PartitionPolicySelector = detail::three_way_partition::policy_selector_from_types<
-    cub::detail::it_value_t<THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>>,
-    three_way_partition::per_partition_offset_t>,
-  typename PartitionKernelSource = detail::three_way_partition::DeviceThreeWayPartitionKernelSource<
+  typename PartitionPolicySelector =
+    detail::three_way_partition::lookahead_policy_selector_from_types<local_segment_index_t>,
+  typename PartitionKernelSource = detail::select::lookahead::three_way_partition_kernel_source_t<
     PartitionPolicySelector,
     THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>,
     local_segment_index_t*,
     local_segment_index_t*,
     ::cuda::std::reverse_iterator<local_segment_index_t*>,
     local_segment_index_t*,
-    three_way_partition::ScanTileStateT,
     LargeSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
     SmallSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
-    three_way_partition::per_partition_offset_t,
-    three_way_partition::streaming_context_t<global_segment_offset_t>,
     choose_signed_offset<global_segment_offset_t>::type>,
   typename KernelLauncherFactory = CUB_DETAIL_DEFAULT_KERNEL_LAUNCHER_FACTORY>
 #if _CCCL_HAS_CONCEPTS()
@@ -1385,7 +1347,7 @@ CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE auto dispatch(
         return error;
       }
 
-      _CUB::detail::three_way_partition::dispatch(
+      _CUB::detail::select::lookahead::dispatch_three_way_partition(
         nullptr,
         three_way_partition_temp_storage_bytes,
         THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>(0),

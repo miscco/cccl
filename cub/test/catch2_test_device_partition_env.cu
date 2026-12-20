@@ -298,89 +298,84 @@ struct less_than_5_t
   }
 };
 
-template <unsigned int BlockThreads>
+template <int ComputeWarps>
 struct partition_policy_selector
 {
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability) const -> cub::PartitionPolicy
   {
-    return {cub::PartitionAlgorithm::lookback,
-            {static_cast<int>(BlockThreads),
-             10,
-             cub::BLOCK_LOAD_DIRECT,
-             cub::LOAD_DEFAULT,
-             cub::BLOCK_SCAN_WARP_SCANS,
-             cub::LookbackDelayPolicy{cub::LookbackDelayAlgorithm::fixed_delay, 350, 450}}};
+    cub::PartitionPolicy policy{};
+    policy.algorithm               = cub::PartitionAlgorithm::lookahead;
+    policy.lookahead.compute_warps = ComputeWarps;
+    return policy;
   }
 };
 
-template <unsigned int BlockThreads>
+template <int ComputeWarps>
 struct three_way_partition_policy_selector
 {
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability) const -> cub::ThreeWayPartitionPolicy
   {
-    return {cub::ThreeWayPartitionAlgorithm::lookback,
-            {static_cast<int>(BlockThreads),
-             10,
-             cub::BLOCK_LOAD_DIRECT,
-             cub::LOAD_DEFAULT,
-             cub::BLOCK_SCAN_WARP_SCANS,
-             cub::LookbackDelayPolicy{cub::LookbackDelayAlgorithm::fixed_delay, 350, 450}}};
+    cub::ThreeWayPartitionPolicy policy{};
+    policy.algorithm               = cub::ThreeWayPartitionAlgorithm::lookahead;
+    policy.lookahead.compute_warps = ComputeWarps;
+    return policy;
   }
 };
 
-template <unsigned int BlockThreads>
 struct partition_policy_transformer
 {
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability, cub::PartitionPolicy policy) const
     -> cub::PartitionPolicy
   {
-    policy.lookback.threads_per_block = static_cast<int>(BlockThreads);
+    policy.lookahead.compute_warps += 1;
     return policy;
   }
 };
 
-template <unsigned int BlockThreads>
 struct three_way_partition_policy_transformer
 {
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability, cub::ThreeWayPartitionPolicy policy) const
     -> cub::ThreeWayPartitionPolicy
   {
-    policy.lookback.threads_per_block = static_cast<int>(BlockThreads);
+    policy.lookahead.compute_warps += 1;
     return policy;
   }
 };
 
-using block_sizes =
-  c2h::type_list<cuda::std::integral_constant<unsigned int, 64>, cuda::std::integral_constant<unsigned int, 128>>;
+using compute_warp_counts = c2h::type_list<cuda::std::integral_constant<int, 2>, cuda::std::integral_constant<int, 4>>;
 
-CUB_TEST("DevicePartition::If can be tuned", "[partition][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DevicePartition::If can be tuned", "[partition][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_out                               = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr partition_policy_selector<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_in           = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_out          = c2h::device_vector<int>(8);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<less_than_5_t> select_op{thrust::raw_pointer_cast(d_block_size.data())};
 
-  auto env = cuda::execution::tune(partition_policy_selector<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   device_partition_if(d_in.begin(), d_out.begin(), d_num_selected.begin(), 8, select_op, env);
   REQUIRE(d_num_selected[0] == 4);
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-CUB_TEST("DevicePartition::Flagged can be tuned", "[partition][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DevicePartition::Flagged can be tuned", "[partition][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_out                               = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr partition_policy_selector<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_in           = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_out          = c2h::device_vector<int>(8);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_constant_iterator flags_begin(1, thrust::raw_pointer_cast(d_block_size.data()));
 
-  auto env = cuda::execution::tune(partition_policy_selector<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   device_partition_flagged(d_in.begin(), flags_begin, d_out.begin(), d_num_selected.begin(), 8, env);
   REQUIRE(d_num_selected[0] == 8);
@@ -389,21 +384,22 @@ CUB_TEST("DevicePartition::Flagged can be tuned", "[partition][device]", CUB_SMA
 
 CUB_TEST_CASE("DevicePartition::If tuning can be modified", "[partition][device]", CUB_SMALL)
 {
-  constexpr unsigned int target_block_size = 64; // must be different from any value we use in production
-  auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
-  auto d_out                               = c2h::device_vector<int>(8, thrust::no_init);
-  auto d_num_selected                      = c2h::device_vector<unsigned int>(1, thrust::no_init);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  auto d_in           = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
+  auto d_out          = c2h::device_vector<int>(8, thrust::no_init);
+  auto d_num_selected = c2h::device_vector<unsigned int>(1, thrust::no_init);
+  auto d_block_size   = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<less_than_5_t> select_op{thrust::raw_pointer_cast(d_block_size.data())};
 
-  auto env = cuda::execution::tune(partition_policy_transformer<target_block_size>{});
+  auto env = cuda::execution::tune(partition_policy_transformer{});
 
+  unsigned int target_block_size = 0; // the transformer adds one warp to the blocks of the default tuning
   {
     device_partition_if(d_in.begin(), d_out.begin(), d_num_selected.begin(), 8, select_op, stdexec::env<>{});
     const unsigned int default_block_size = d_block_size[0];
-    REQUIRE(default_block_size != target_block_size);
-    d_block_size[0] = 0;
+    REQUIRE(default_block_size != 0);
+    target_block_size = default_block_size + 32;
+    d_block_size[0]   = 0;
   }
 
   device_partition_if(d_in.begin(), d_out.begin(), d_num_selected.begin(), 8, select_op, env);
@@ -419,20 +415,22 @@ struct less_than_7_t
   }
 };
 
-CUB_TEST("DevicePartition::If three-way can be tuned", "[partition][device]", CUB_SMALL, block_sizes)
+CUB_TEST("DevicePartition::If three-way can be tuned", "[partition][device]", CUB_SMALL, compute_warp_counts)
 {
-  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
-  auto d_in                                = c2h::device_vector<int>{0, 2, 3, 9, 5, 2, 81, 8};
-  auto d_small_out                         = c2h::device_vector<int>(8);
-  auto d_large_out                         = c2h::device_vector<int>(8);
-  auto d_unselected_out                    = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<int>(2);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  constexpr three_way_partition_policy_selector<c2h::get<0, TestType>::value> policy_selector{};
+  constexpr auto target_block_size =
+    static_cast<unsigned int>(policy_selector(cuda::compute_capability{8, 0}).lookahead.block_threads());
+  auto d_in             = c2h::device_vector<int>{0, 2, 3, 9, 5, 2, 81, 8};
+  auto d_small_out      = c2h::device_vector<int>(8);
+  auto d_large_out      = c2h::device_vector<int>(8);
+  auto d_unselected_out = c2h::device_vector<int>(8);
+  auto d_num_selected   = c2h::device_vector<int>(2);
+  auto d_block_size     = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<less_than_7_t> small_selector{thrust::raw_pointer_cast(d_block_size.data())};
   const greater_than_t<int> large_selector{50};
 
-  auto env = cuda::execution::tune(three_way_partition_policy_selector<target_block_size>{});
+  auto env = cuda::execution::tune(policy_selector);
 
   device_partition_if(
     d_in.begin(),
@@ -451,19 +449,19 @@ CUB_TEST("DevicePartition::If three-way can be tuned", "[partition][device]", CU
 
 CUB_TEST_CASE("DevicePartition::If three-way tuning can be modified", "[partition][device]", CUB_SMALL)
 {
-  constexpr unsigned int target_block_size = 64; // must be different from any value we use in production
-  auto d_in                                = c2h::device_vector<int>{0, 2, 3, 9, 5, 2, 81, 8};
-  auto d_small_out                         = c2h::device_vector<int>(8);
-  auto d_large_out                         = c2h::device_vector<int>(8);
-  auto d_unselected_out                    = c2h::device_vector<int>(8);
-  auto d_num_selected                      = c2h::device_vector<int>(2, thrust::no_init);
-  auto d_block_size                        = c2h::device_vector<unsigned int>(1);
+  auto d_in             = c2h::device_vector<int>{0, 2, 3, 9, 5, 2, 81, 8};
+  auto d_small_out      = c2h::device_vector<int>(8);
+  auto d_large_out      = c2h::device_vector<int>(8);
+  auto d_unselected_out = c2h::device_vector<int>(8);
+  auto d_num_selected   = c2h::device_vector<int>(2, thrust::no_init);
+  auto d_block_size     = c2h::device_vector<unsigned int>(1);
 
   const block_size_extracting_op<less_than_7_t> small_selector{thrust::raw_pointer_cast(d_block_size.data())};
   const greater_than_t<int> large_selector{50};
 
-  auto env = cuda::execution::tune(three_way_partition_policy_transformer<target_block_size>{});
+  auto env = cuda::execution::tune(three_way_partition_policy_transformer{});
 
+  unsigned int target_block_size = 0; // the transformer adds one warp to the blocks of the default tuning
   {
     device_partition_if(
       d_in.begin(),
@@ -476,8 +474,9 @@ CUB_TEST_CASE("DevicePartition::If three-way tuning can be modified", "[partitio
       large_selector,
       stdexec::env<>{});
     const unsigned int default_block_size = d_block_size[0];
-    REQUIRE(default_block_size != target_block_size);
-    d_block_size[0] = 0;
+    REQUIRE(default_block_size != 0);
+    target_block_size = default_block_size + 32;
+    d_block_size[0]   = 0;
   }
 
   device_partition_if(

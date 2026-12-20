@@ -769,8 +769,6 @@ C2H_TEST("SegmentedSort build result has serialization metadata populated", "[se
   CHECK(build.segmented_sort_fallback_kernel_lowered_name[0] != '\0');
   REQUIRE(build.segmented_sort_kernel_small_lowered_name != nullptr);
   CHECK(build.segmented_sort_kernel_small_lowered_name[0] != '\0');
-  REQUIRE(build.three_way_partition_init_kernel_lowered_name != nullptr);
-  CHECK(build.three_way_partition_init_kernel_lowered_name[0] != '\0');
   REQUIRE(build.three_way_partition_kernel_lowered_name != nullptr);
   CHECK(build.three_way_partition_kernel_lowered_name[0] != '\0');
 
@@ -812,7 +810,7 @@ C2H_TEST("SegmentedSort compile/load round-trip", "[segmented_sort][serializatio
   REQUIRE(build.payload_size > 0);
   REQUIRE(build.segmented_sort_fallback_kernel_lowered_name != nullptr);
   REQUIRE(build.segmented_sort_kernel_small_lowered_name != nullptr);
-  REQUIRE(build.three_way_partition_init_kernel_lowered_name != nullptr);
+  REQUIRE(build.three_way_partition_kernel_lowered_name != nullptr);
   CHECK(build.library == nullptr);
   CHECK(build.segmented_sort_fallback_kernel == nullptr);
 
@@ -820,7 +818,6 @@ C2H_TEST("SegmentedSort compile/load round-trip", "[segmented_sort][serializatio
   REQUIRE(build.library != nullptr);
   CHECK(build.segmented_sort_fallback_kernel != nullptr);
   CHECK(build.segmented_sort_kernel_small != nullptr);
-  CHECK(build.three_way_partition_init_kernel != nullptr);
   CHECK(build.three_way_partition_kernel != nullptr);
 
   constexpr std::size_t n          = 8;

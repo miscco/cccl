@@ -30,11 +30,9 @@ typedef struct cccl_device_three_way_partition_build_result_t
   size_t payload_size;
   cccl_payload_kind_t payload_kind;
   CUlibrary library;
-  CUkernel three_way_partition_init_kernel;
   CUkernel three_way_partition_kernel;
   void* runtime_policy;
   size_t runtime_policy_size;
-  char* three_way_partition_init_kernel_lowered_name;
   char* three_way_partition_kernel_lowered_name;
 } cccl_device_three_way_partition_build_result_t;
 
