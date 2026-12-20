@@ -22,6 +22,7 @@
 #include <cub/detail/policy_selector_concept.cuh>
 #include <cub/detail/policy_wrapper.cuh>
 #include <cub/device/dispatch/tuning/common.cuh>
+#include <cub/device/dispatch/tuning/tuning_select_lookahead.cuh>
 #include <cub/thread/thread_load.cuh>
 #include <cub/util_macro.cuh>
 #include <cub/util_math.cuh>
@@ -74,7 +75,8 @@ struct ThreeWayPartitionLookbackPolicy
 //! The algorithm used by the three-way partition policy.
 enum class ThreeWayPartitionAlgorithm
 {
-  lookback
+  lookback,
+  lookahead
 };
 
 #if _CCCL_HOSTED()
@@ -86,6 +88,8 @@ namespace detail
   {
     case ThreeWayPartitionAlgorithm::lookback:
       return "ThreeWayPartitionAlgorithm::lookback";
+    case ThreeWayPartitionAlgorithm::lookahead:
+      return "ThreeWayPartitionAlgorithm::lookahead";
   }
   return "<unknown ThreeWayPartitionAlgorithm>";
 }
@@ -103,13 +107,15 @@ operator<<(::std::basic_ostream<CharT, Traits>& os, ThreeWayPartitionAlgorithm a
 struct ThreeWayPartitionPolicy
 {
   ThreeWayPartitionAlgorithm algorithm; //!< The three-way partition algorithm to use
-  ThreeWayPartitionLookbackPolicy lookback; //!< The policy for the three-way partition algorithm based on
-                                            //!< decoupled-lookback. Only used when @p algorithm is @lookback.
+  ThreeWayPartitionLookbackPolicy lookback = {}; //!< The policy for the three-way partition algorithm based on
+                                                 //!< decoupled-lookback. Only used when @p algorithm is @lookback.
+  //! The policy for the lookahead algorithm. Only used when @p algorithm is @p lookahead.
+  SelectLookaheadPolicy lookahead = {};
 
   [[nodiscard]] _CCCL_HOST_DEVICE_API friend constexpr bool
   operator==(const ThreeWayPartitionPolicy& lhs, const ThreeWayPartitionPolicy& rhs) noexcept
   {
-    return lhs.algorithm == rhs.algorithm && lhs.lookback == rhs.lookback;
+    return lhs.algorithm == rhs.algorithm && lhs.lookback == rhs.lookback && lhs.lookahead == rhs.lookahead;
   }
 
   [[nodiscard]] _CCCL_HOST_DEVICE_API friend constexpr bool
@@ -123,7 +129,12 @@ struct ThreeWayPartitionPolicy
   _CCCL_HOST_API friend ::std::basic_ostream<CharT, Traits>&
   operator<<(::std::basic_ostream<CharT, Traits>& os, const ThreeWayPartitionPolicy& p)
   {
-    return os << "ThreeWayPartitionPolicy { .algorithm = " << p.algorithm << ", .lookback = " << p.lookback << " }";
+    os << "ThreeWayPartitionPolicy { .algorithm = " << p.algorithm;
+    if (p.algorithm == ThreeWayPartitionAlgorithm::lookahead)
+    {
+      return os << ", .lookahead = " << p.lookahead << " }";
+    }
+    return os << ", .lookback = " << p.lookback << " }";
   }
 #endif // _CCCL_HOSTED()
 };
@@ -852,6 +863,36 @@ struct policy_selector_from_types
   {
     constexpr auto selector = policy_selector{classify_type<InputT>, int{sizeof(InputT)}, int{sizeof(OffsetT)}};
     return selector(cc);
+  }
+};
+
+//! @brief Selects the lookahead tuning of a three-way partition of items of `input_size` bytes.
+struct lookahead_policy_selector
+{
+  int input_size;
+
+  [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(::cuda::compute_capability cc) const
+    -> ThreeWayPartitionPolicy
+  {
+    ThreeWayPartitionPolicy policy{};
+    policy.algorithm = ThreeWayPartitionAlgorithm::lookahead;
+    policy.lookahead = _CUB::detail::select::lookahead_policy(cc, input_size);
+    return policy;
+  }
+};
+
+#if _CCCL_HAS_CONCEPTS()
+static_assert(three_way_partition_policy_selector<lookahead_policy_selector>);
+#endif // _CCCL_HAS_CONCEPTS()
+
+//! @brief Selects the lookahead tuning of a three-way partition of items of type `InputT`.
+template <typename InputT>
+struct lookahead_policy_selector_from_types
+{
+  [[nodiscard]] _CCCL_HOST_DEVICE_API constexpr auto operator()(::cuda::compute_capability cc) const
+    -> ThreeWayPartitionPolicy
+  {
+    return lookahead_policy_selector{int{sizeof(InputT)}}(cc);
   }
 };
 } // namespace detail::three_way_partition

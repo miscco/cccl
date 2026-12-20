@@ -40,6 +40,7 @@ CUB_TEST_CASE("Test nvrtc", "[test][nvrtc]", CUB_SMALL)
     #include <cub/agent/agent_select_lookahead.cuh>
     #include <cub/agent/agent_sub_warp_merge_sort.cuh>
     #include <cub/agent/agent_three_way_partition.cuh>
+    #include <cub/agent/agent_three_way_partition_lookahead.cuh>
     #include <cub/agent/agent_unique_by_key.cuh>
     #include <cub/agent/single_pass_scan_operators.cuh>
     #include <cub/block/block_adjacent_difference.cuh>
