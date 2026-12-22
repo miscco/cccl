@@ -454,6 +454,7 @@ struct convertible_from_T
   __host__ __device__ convertible_from_T& operator=(const T& val) noexcept
   {
     val_ = val;
+    return *this;
   }
   // Converting back to T helps satisfy all the machinery that T supports
   __host__ __device__ operator T() const noexcept
