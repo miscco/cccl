@@ -29,10 +29,11 @@ TEST_HOST_DEVICE_FUNC constexpr coop::__transfer_options<Env> options_of(const E
   return {};
 }
 
-// The defaults guarantee no alignment and allow the widest access.
+// The defaults guarantee no alignment, allow the widest access and use ordinary loads.
 constexpr auto defaults = options_of(ex::env{});
 static_assert(decltype(defaults)::__alignment == 1);
 static_assert(decltype(defaults)::__max_width == cuda::__max_memory_access_width);
+static_assert(!decltype(defaults)::__evict_first);
 
 // A provider without advertised metadata answers a query with the property type.
 struct custom_width
@@ -44,13 +45,18 @@ struct custom_width
 };
 
 // The first provider of a composition answers a query.
-constexpr auto properties =
-  ex::env{custom_width{}, coop::access_width<16>, cuda::execution::guarantee(coop::alignment<32>)};
+constexpr auto properties = ex::env{
+  custom_width{},
+  coop::access_width<16>,
+  coop::load_cache::evict_first,
+  cuda::execution::guarantee(coop::alignment<32>)};
 constexpr auto composed = options_of(properties);
 static_assert(decltype(composed)::__alignment == 32);
 static_assert(decltype(composed)::__max_width == 8);
+static_assert(decltype(composed)::__evict_first);
 static_assert(ex::forwarding_query(coop::get_alignment));
 static_assert(ex::forwarding_query(coop::get_access_width));
+static_assert(ex::forwarding_query(coop::get_load_cache));
 
 // Independent guarantee bundles use the same first-provider rule as other CUB environments.
 constexpr auto guarantees =
@@ -64,9 +70,11 @@ static_assert(decltype(element)::__max_width == 1);
 constexpr auto vector = options_of(coop::vector_aligned);
 static_assert(decltype(vector)::__alignment == cuda::__max_memory_access_width);
 static_assert(decltype(vector)::__max_width == cuda::__max_memory_access_width);
-constexpr auto overaligned = options_of(ex::env{coop::access_width<4>, coop::overaligned<8>});
+constexpr auto overaligned =
+  options_of(ex::env{coop::access_width<4>, coop::overaligned<8>, coop::load_cache::evict_first});
 static_assert(decltype(overaligned)::__alignment == 8);
 static_assert(decltype(overaligned)::__max_width == 4);
+static_assert(decltype(overaligned)::__evict_first);
 
 // An environment that holds only unrelated properties, as a CUB algorithm may pass on, selects the defaults.
 struct unrelated_query : ex::__basic_query<unrelated_query>
@@ -90,6 +98,7 @@ static_assert(decltype(offset_empty)::__alignment == 1);
 static_assert(decltype(offset_flag)::__alignment == 4);
 static_assert(decltype(offset_flag)::__max_width == 16);
 static_assert(decltype(offset_four)::__max_width == 8);
+static_assert(decltype(offset_four)::__evict_first);
 
 TEST_DEVICE_FUNC void overloads()
 {

@@ -27,6 +27,8 @@
 #  include <cuda/__coop/tile_common.h> // IWYU pragma: export
 #  include <cuda/__coop/tile_mapping.h> // IWYU pragma: export
 #  include <cuda/__memory/__vectorized_storage.h>
+#  include <cuda/__memory/address_space.h>
+#  include <cuda/__ptx/instructions/ld.h>
 #  include <cuda/std/__concepts/concept_macros.h>
 #  include <cuda/std/__cstddef/types.h>
 #  include <cuda/std/__cstring/memcpy.h>
@@ -37,9 +39,13 @@
 #  include <cuda/std/__type_traits/conditional.h>
 #  include <cuda/std/__type_traits/is_arithmetic.h>
 #  include <cuda/std/__type_traits/is_assignable.h>
+#  include <cuda/std/__type_traits/is_pointer.h>
 #  include <cuda/std/__type_traits/is_same.h>
 #  include <cuda/std/__type_traits/remove_cv.h>
+#  include <cuda/std/__type_traits/remove_pointer.h>
 #  include <cuda/std/__utility/forward.h>
+
+#  include <nv/target>
 
 #  include <cuda/std/__cccl/prologue.h>
 
@@ -69,6 +75,41 @@ template <class _Tp>
 inline constexpr bool __tile_copy_as_items_v =
   !_CCCL_CUDA_COMPILER(CLANG) && !::cuda::std::is_arithmetic_v<_Tp> && sizeof(__tile_word_t<_Tp>) < sizeof(_Tp);
 
+#  if __cccl_ptx_isa >= 830
+//! @brief Loads complete global-memory words with L1 eviction priority.
+template <::cuda::std::size_t _Width, ::cuda::std::size_t _Bytes>
+_CCCL_DEVICE_API _CCCL_FORCEINLINE void __tile_load_global_bytes(void* __dst, const void* __src)
+{
+  // Byte storage makes NVCC unpack the registers of a wide load into individual bytes.
+  using _Word _CCCL_NODEBUG    = ::cuda::std::conditional_t<(_Width < sizeof(unsigned)), unsigned char, unsigned>;
+  using _Storage _CCCL_NODEBUG = ::cuda::__as_vectorized_storage_t<_Word, _Width / sizeof(_Word)>;
+  _CCCL_PRAGMA_UNROLL_FULL()
+  for (::cuda::std::size_t __i = 0; __i < _Bytes; __i += _Width)
+  {
+    const auto* __ptr       = reinterpret_cast<const _Storage*>(static_cast<const unsigned char*>(__src) + __i);
+    const _Storage __loaded = ::cuda::ptx::ld_L1_evict_first(::cuda::ptx::space_global, __ptr);
+    ::cuda::std::memcpy(static_cast<unsigned char*>(__dst) + __i, &__loaded, _Width);
+  }
+}
+#  endif // __cccl_ptx_isa >= 830
+
+//! @brief Reads one scalar or vector buffer, applying the eviction preference only to global loads.
+template <bool _EvictFirst, ::cuda::std::size_t _Width, class _Buffer>
+_CCCL_DEVICE_API _CCCL_FORCEINLINE void __tile_load_bytes(_Buffer& __buffer, const void* __src)
+{
+#  if __cccl_ptx_isa >= 830
+  if constexpr (_EvictFirst)
+  {
+    NV_IF_TARGET(NV_PROVIDES_SM_70,
+                 (if (::cuda::device::is_address_from(__src, ::cuda::device::address_space::global)) {
+                   ::cuda::__coop::__tile_load_global_bytes<_Width, sizeof(_Buffer)>(&__buffer, __src);
+                   return;
+                 }))
+  }
+#  endif // __cccl_ptx_isa >= 830
+  ::cuda::std::memcpy(&__buffer, __src, sizeof(_Buffer));
+}
+
 template <class _Tp, ::cuda::std::size_t _Np>
 struct __tile_load
 {
@@ -81,21 +122,35 @@ struct __tile_load
   template <class... _Fill>
   static constexpr bool __keeps_invalid_items = (::cuda::std::is_same_v<_Fill, __keep_item> && ...);
 
-  template <class _InputIt, class _Fill>
+  template <class _Options, class _InputIt, class _Fill>
   _CCCL_DEVICE_API _CCCL_FORCEINLINE void __item(
     _InputIt& __src, ::cuda::std::size_t __i, ::cuda::std::size_t __offset, bool __valid, const _Fill& __fill) const
   {
-    if (__valid)
+    if (!__valid)
     {
-      __dst_[__i] = ::cuda::__coop::__tile_subscript(__src, __offset);
+      if constexpr (!::cuda::std::is_same_v<_Fill, __keep_item>)
+      {
+        __dst_[__i] = __fill;
+      }
+      return;
     }
-    else if constexpr (!::cuda::std::is_same_v<_Fill, __keep_item>)
+
+    if constexpr (_Options::__evict_first && ::cuda::std::is_pointer_v<_InputIt>)
     {
-      __dst_[__i] = __fill;
+      using _Element = ::cuda::std::remove_pointer_t<_InputIt>;
+      using _Input   = ::cuda::std::remove_cv_t<_Element>;
+      if constexpr (__can_copy<_Element> && ::cuda::std::is_arithmetic_v<_Input> && sizeof(_Input) <= 8)
+      {
+        _Input __item;
+        ::cuda::__coop::__tile_load_bytes<_Options::__evict_first, alignof(_Input)>(__item, __src + __offset);
+        __dst_[__i] = __item;
+        return;
+      }
     }
+    __dst_[__i] = ::cuda::__coop::__tile_subscript(__src, __offset);
   }
 
-  template <::cuda::std::size_t _VecSize, ::cuda::std::size_t _Width, class _Element>
+  template <class _Options, ::cuda::std::size_t _VecSize, ::cuda::std::size_t _Width, class _Element>
   _CCCL_DEVICE_API _CCCL_FORCEINLINE void
   __vector(_Element* __src, ::cuda::std::size_t __i, ::cuda::std::size_t __offset) const
   {
@@ -108,7 +163,15 @@ struct __tile_load
       constexpr auto __num_words = __bytes / sizeof(__tile_word_t<_Tp>);
       using _Words _CCCL_NODEBUG = ::cuda::__as_vectorized_storage_t<__tile_word_t<_Tp>, __num_words, _Width>;
 
-      const _Words __loaded = *reinterpret_cast<const _Words*>(__ptr);
+      _Words __loaded;
+      if constexpr (_Options::__evict_first)
+      {
+        ::cuda::__coop::__tile_load_bytes<_Options::__evict_first, _Width>(__loaded, __ptr);
+      }
+      else
+      {
+        __loaded = *reinterpret_cast<const _Words*>(__ptr);
+      }
 
       _Words __words;
       _CCCL_PRAGMA_UNROLL_FULL()
@@ -133,7 +196,7 @@ struct __tile_load
                                    unsigned>;
 
       alignas(_Width) _Word __buffer[__bytes / sizeof(_Word)];
-      ::cuda::std::memcpy(__buffer, __ptr, __bytes);
+      ::cuda::__coop::__tile_load_bytes<_Options::__evict_first, _Width>(__buffer, __ptr);
 
       if constexpr (!__tile_copy_as_words_v<_Tp>)
       {
@@ -153,7 +216,7 @@ struct __tile_load
     else
     { // Only arithmetic items reach this path.
       alignas(_Width) _Input __items[_VecSize];
-      ::cuda::std::memcpy(__items, __ptr, __bytes);
+      ::cuda::__coop::__tile_load_bytes<_Options::__evict_first, _Width>(__items, __ptr);
 
       _CCCL_PRAGMA_UNROLL_FULL()
       for (::cuda::std::size_t __j = 0; __j < _VecSize; ++__j)
@@ -171,8 +234,8 @@ _CCCL_CONCEPT __tile_loadable = _CCCL_REQUIRES_EXPR((_InputIt, _Tp))(
 
 //! @brief Loads the items owned by the calling thread under @c __mapping that lie within @c __bounds, and assigns
 //! @c __fill to its other items. @c __bounds is @c full_tile, @c partial_tile(n), or @c partial_tile(first, last).
-//! The alignment guarantee and access width of an optional environment control the memory accesses. The default
-//! tests alignment at runtime.
+//! The alignment guarantee, access width and cache preference of an optional environment control the memory accesses.
+//! The default tests alignment at runtime.
 //! The items are read as @c __src[position] and must be assignable to the items of @c __dst.
 _CCCL_TEMPLATE(
   class _Index,

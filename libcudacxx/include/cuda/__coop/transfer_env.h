@@ -55,8 +55,13 @@ struct get_alignment_t : __transfer_query<get_alignment_t>
 struct get_access_width_t : __transfer_query<get_access_width_t>
 {};
 
+//! @brief Queries the cache preference for loads from the memory operand.
+struct get_load_cache_t : __transfer_query<get_load_cache_t>
+{};
+
 _CCCL_GLOBAL_CONSTANT get_alignment_t get_alignment{};
 _CCCL_GLOBAL_CONSTANT get_access_width_t get_access_width{};
+_CCCL_GLOBAL_CONSTANT get_load_cache_t get_load_cache{};
 
 //! @brief Promises that the memory operand is aligned to at least @c _Alignment bytes, so that accesses up to that
 //! width test no alignment. Pass it inside @c cuda::execution::guarantee.
@@ -82,6 +87,18 @@ struct access_width_t
   static constexpr ::cuda::std::size_t value = _Width;
 
   [[nodiscard]] _CCCL_API constexpr access_width_t query(get_access_width_t) const noexcept
+  {
+    return {};
+  }
+};
+
+template <bool _EvictFirst>
+struct __load_cache_t
+{
+  using property_keys         = ::cuda::execution::property_key_list<get_load_cache_t>;
+  static constexpr bool value = _EvictFirst;
+
+  [[nodiscard]] _CCCL_API constexpr __load_cache_t query(get_load_cache_t) const noexcept
   {
     return {};
   }
@@ -122,12 +139,23 @@ _CCCL_GLOBAL_CONSTANT overaligned_t<_Alignment> overaligned{};
 _CCCL_GLOBAL_CONSTANT element_aligned_t element_aligned{};
 _CCCL_GLOBAL_CONSTANT vector_aligned_t vector_aligned{};
 
+namespace load_cache
+{
+//! @brief Uses the ordinary cache behavior of a load.
+using normal_t = __load_cache_t<false>;
+//! @brief Prefers global loads that evict their L1 cache lines first, where the target supports them.
+using evict_first_t = __load_cache_t<true>;
+_CCCL_GLOBAL_CONSTANT normal_t normal{};
+_CCCL_GLOBAL_CONSTANT evict_first_t evict_first{};
+} // namespace load_cache
+
 //! @brief Whether @c _Env is an environment. Anything else in its place is the fill value of a load.
 template <class _Env>
 inline constexpr bool __is_transfer_env_v =
   ::cuda::std::execution::__detail::__has_property_keys<_Env>
   || ::cuda::std::execution::__queryable_with<const _Env&, ::cuda::execution::__get_guarantees_t>
-  || ::cuda::std::execution::__queryable_with<const _Env&, get_access_width_t>;
+  || ::cuda::std::execution::__queryable_with<const _Env&, get_access_width_t>
+  || ::cuda::std::execution::__queryable_with<const _Env&, get_load_cache_t>;
 
 //! @brief The settings that @c _Env selects for a transfer. They follow from the types of its answers alone, so no
 //! query is evaluated.
@@ -150,6 +178,9 @@ struct __transfer_options
   //! No access is wider.
   static constexpr ::cuda::std::size_t __max_width =
     __answer_t<_Env, get_access_width_t, access_width_t<::cuda::__max_memory_access_width>>::value;
+
+  //! Loads from global memory evict their L1 cache lines first.
+  static constexpr bool __evict_first = __answer_t<_Env, get_load_cache_t, load_cache::normal_t>::value;
 };
 
 //! @brief The transfer settings of @c _Env for an operand that lies @c _ByteOffset bytes behind the one it describes.
@@ -157,7 +188,8 @@ template <class _Env, ::cuda::std::size_t _ByteOffset>
 struct __offset_env
 {
   using __options _CCCL_NODEBUG = __transfer_options<_Env>;
-  using property_keys = ::cuda::execution::property_key_list<::cuda::execution::__get_guarantees_t, get_access_width_t>;
+  using property_keys =
+    ::cuda::execution::property_key_list<::cuda::execution::__get_guarantees_t, get_access_width_t, get_load_cache_t>;
 
   [[nodiscard]] _CCCL_API constexpr alignment_t<::cuda::std::gcd(__options::__alignment, _ByteOffset)>
     query(::cuda::execution::__get_guarantees_t) const noexcept
@@ -166,6 +198,11 @@ struct __offset_env
   }
 
   [[nodiscard]] _CCCL_API constexpr access_width_t<__options::__max_width> query(get_access_width_t) const noexcept
+  {
+    return {};
+  }
+
+  [[nodiscard]] _CCCL_API constexpr __load_cache_t<__options::__evict_first> query(get_load_cache_t) const noexcept
   {
     return {};
   }

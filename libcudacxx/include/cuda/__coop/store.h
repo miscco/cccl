@@ -52,7 +52,7 @@ struct __tile_store
   template <class...>
   static constexpr bool __keeps_invalid_items = true;
 
-  template <class _OutputIt>
+  template <class _Options, class _OutputIt>
   _CCCL_DEVICE_API _CCCL_FORCEINLINE void
   __item(_OutputIt& __dst, ::cuda::std::size_t __i, ::cuda::std::size_t __offset, bool __valid) const
   {
@@ -62,7 +62,7 @@ struct __tile_store
     }
   }
 
-  template <::cuda::std::size_t _VecSize, ::cuda::std::size_t _Width, class _Output>
+  template <class _Options, ::cuda::std::size_t _VecSize, ::cuda::std::size_t _Width, class _Output>
   _CCCL_DEVICE_API _CCCL_FORCEINLINE void
   __vector(_Output* __dst, ::cuda::std::size_t __i, ::cuda::std::size_t __offset) const
   {

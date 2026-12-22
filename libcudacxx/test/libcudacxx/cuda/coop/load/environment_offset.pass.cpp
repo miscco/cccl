@@ -46,8 +46,9 @@ TEST_DEVICE_FUNC void test()
   }
   block.sync();
   // The inputs are aligned to 32 bytes, so every offset of whole items is aligned to an item.
-  auto base = cuda::std::execution::env{cuda::execution::guarantee(coop::alignment<32>), coop::access_width<8>};
-  auto env  = coop::offset_alignment<sizeof(int)>(base);
+  auto base = cuda::std::execution::env{
+    cuda::execution::guarantee(coop::alignment<32>), coop::access_width<8>, coop::load_cache::evict_first};
+  auto env = coop::offset_alignment<sizeof(int)>(base);
   for (unsigned offset = 0; offset < 8; ++offset)
   {
     int items[8];

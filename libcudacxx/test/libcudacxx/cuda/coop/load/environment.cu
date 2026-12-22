@@ -31,7 +31,7 @@ struct wide_env
 {
   static auto make()
   {
-    return cuda::std::execution::env{coop::access_width<16>};
+    return coop::load_cache::evict_first;
   }
   static constexpr int alignment = 1;
 };
@@ -40,7 +40,8 @@ struct aligned_env
 {
   static auto make()
   {
-    return cuda::std::execution::env{cuda::execution::guarantee(coop::alignment<32>), coop::access_width<8>};
+    return cuda::std::execution::env{
+      cuda::execution::guarantee(coop::alignment<32>), coop::access_width<8>, coop::load_cache::evict_first};
   }
   static constexpr int alignment = 32;
 };
@@ -49,7 +50,7 @@ struct scalar_env
 {
   static auto make()
   {
-    return cuda::std::execution::env{coop::access_width<1>};
+    return cuda::std::execution::env{coop::access_width<1>, coop::load_cache::evict_first};
   }
   static constexpr int alignment = 1;
 };
@@ -157,10 +158,18 @@ C2H_TEST("load and store compose transfer environments",
   }
 }
 
-// A provider without advertised metadata answers a query with the property type.
+// Providers without advertised metadata answer the queries with the property types.
 struct custom_width
 {
   __device__ coop::access_width_t<8> query(coop::get_access_width_t) const noexcept
+  {
+    return {};
+  }
+};
+
+struct custom_cache
+{
+  __device__ coop::load_cache::evict_first_t query(coop::get_load_cache_t) const noexcept
   {
     return {};
   }
@@ -173,7 +182,7 @@ struct special_environment_copy
   {
     const coop::this_block block{config};
     const auto rank = cuda::gpu_thread.rank_as<unsigned>(block);
-    auto env        = cuda::std::execution::env{custom_width{}};
+    auto env        = cuda::std::execution::env{custom_width{}, custom_cache{}};
     int items[4];
     coop::load(block, input, items, env);
     coop::store(block, output, items, env);
