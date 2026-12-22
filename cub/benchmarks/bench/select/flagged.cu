@@ -71,7 +71,7 @@ void select(nvbench::state& state, nvbench::type_list<T, InPlace>)
 
   // TODO Extract into helper TU
   const auto selected_elements = thrust::count(flags.cbegin(), flags.cend(), true);
-  thrust::device_vector<T> out(selected_elements, thrust::no_init);
+  thrust::device_vector<T> out(InPlace::value ? elements : selected_elements, thrust::no_init);
 
   T* d_in                  = thrust::raw_pointer_cast(in.data());
   T* d_out                 = thrust::raw_pointer_cast(out.data()); // NOLINT(misc-const-correctness)
@@ -85,7 +85,20 @@ void select(nvbench::state& state, nvbench::type_list<T, InPlace>)
   state.add_global_memory_writes<offset_t>(1);
 
   caching_allocator_t alloc;
-  state.exec(nvbench::exec_tag::gpu | nvbench::exec_tag::no_batch, [&](nvbench::launch& launch) {
+  state.exec(nvbench::exec_tag::gpu | nvbench::exec_tag::timer, [&](nvbench::launch& launch, auto& timer) {
+    // Restore the original distribution for every invocation without timing the device copy.
+    if constexpr (InPlace::value)
+    {
+      _CCCL_TRY_RUNTIME_API(
+        cudaMemcpyAsync,
+        "Restoring input failed",
+        d_out,
+        d_in,
+        in.size() * sizeof(T),
+        cudaMemcpyDeviceToDevice,
+        launch.get_stream().get_stream());
+    }
+    timer.start();
     auto env = cub_bench_env(
       alloc,
       launch
@@ -99,7 +112,7 @@ void select(nvbench::state& state, nvbench::type_list<T, InPlace>)
       _CCCL_TRY_RUNTIME_API(
         cub::DeviceSelect::Flagged,
         "DeviceSelect::Flagged failed",
-        d_in,
+        d_out,
         d_flags,
         d_num_selected,
         static_cast<offset_t>(elements),
@@ -117,6 +130,7 @@ void select(nvbench::state& state, nvbench::type_list<T, InPlace>)
         static_cast<offset_t>(elements),
         env);
     }
+    timer.stop();
   });
 }
 

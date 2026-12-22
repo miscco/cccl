@@ -86,7 +86,20 @@ static void unique(nvbench::state& state, nvbench::type_list<T, InPlace>)
   state.add_global_memory_writes<offset_t>(1);
 
   caching_allocator_t alloc;
-  state.exec(nvbench::exec_tag::gpu | nvbench::exec_tag::no_batch, [&](nvbench::launch& launch) {
+  state.exec(nvbench::exec_tag::gpu | nvbench::exec_tag::timer, [&](nvbench::launch& launch, auto& timer) {
+    // Restore the original distribution for every invocation without timing the device copy.
+    if constexpr (InPlace::value)
+    {
+      _CCCL_TRY_RUNTIME_API(
+        cudaMemcpyAsync,
+        "Restoring input failed",
+        d_out,
+        d_in,
+        in.size() * sizeof(T),
+        cudaMemcpyDeviceToDevice,
+        launch.get_stream().get_stream());
+    }
+    timer.start();
     auto env = cub_bench_env(
       alloc,
       launch
@@ -100,7 +113,7 @@ static void unique(nvbench::state& state, nvbench::type_list<T, InPlace>)
       _CCCL_TRY_RUNTIME_API(
         cub::DeviceSelect::Unique,
         "select_unique failed",
-        d_in,
+        d_out,
         d_num_unique,
         static_cast<offset_t>(elements),
         ::cuda::std::equal_to<>{},
@@ -118,6 +131,7 @@ static void unique(nvbench::state& state, nvbench::type_list<T, InPlace>)
         ::cuda::std::equal_to<>{},
         env);
     }
+    timer.stop();
   });
 }
 
