@@ -12,6 +12,7 @@ Extended API
    extended_api/exceptions
    extended_api/memory_model
    extended_api/thread_groups
+   extended_api/coop/load_store
    extended_api/synchronization_primitives
    extended_api/asynchronous_operations
    extended_api/memory_access_properties
