@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2023, NVIDIA CORPORATION. All rights reserved.
 // SPDX-License-Identifier: BSD-3
 
+// %PARAM% TEST_GROUPS groups 0:1
+#if TEST_GROUPS // DeviceSelect then runs its lookahead implementation
+#  define _CCCL_ENABLE_GROUPS 1
+#endif // TEST_GROUPS
+
 #include "insert_nested_NVTX_range_guard.h"
 
 #include <cub/device/device_select.cuh>

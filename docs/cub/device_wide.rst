@@ -95,6 +95,21 @@ Further information on CUB execution environments can be found in
 :ref:`Execution Environments <cub-environment>`.
 
 
+Experimental select and partition
++++++++++++++++++++++++++++++++++
+
+By default, ``DeviceSelect`` and ``DevicePartition`` use decoupled look-back.
+In CUDA builds with PTX ISA 8.0 or newer, defining ``_CCCL_ENABLE_GROUPS`` before the first CCCL include
+enables the experimental lookahead implementation of ``DeviceSelect::If``, ``Flagged``, ``FlaggedIf``, ``Unique``
+and the two-way and three-way operations of ``DevicePartition``.
+``DeviceSelect::UniqueByKey`` continues to use its existing implementation.
+
+Use the same macro setting in every translation unit of a program, including the temporary storage query and execution.
+The two implementations can require different amounts of temporary storage.
+A custom tuning policy supplies the ``lookahead`` or ``lookback`` member for the implementation selected at compile time.
+Changing the ``algorithm`` field alone does not switch implementations.
+
+
 NVTX
 ++++
 

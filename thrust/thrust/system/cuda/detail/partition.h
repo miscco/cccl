@@ -17,12 +17,17 @@
 
 #  include <thrust/system/cuda/config.h>
 
-#  include <cub/agent/agent_select_if.cuh>
 #  include <cub/detail/null_type.cuh>
 #  include <cub/device/dispatch/dispatch_common.cuh>
-#  include <cub/device/dispatch/dispatch_select_if.cuh>
+#  include <cub/device/dispatch/tuning/tuning_select_if.cuh>
 #  include <cub/util_debug.cuh>
 #  include <cub/util_temporary_storage.cuh>
+
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+#    include <cub/device/dispatch/dispatch_partition_lookahead.cuh>
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
+#    include <cub/device/dispatch/dispatch_select_if.cuh>
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
 
 #  include <thrust/detail/raw_reference_cast.h>
 #  include <thrust/detail/temporary_array.h>
@@ -63,14 +68,17 @@ template <typename Derived, typename InputIt, typename StencilIt, typename Outpu
   // FIXME(bgruber): the call to the dispatch function should be replaced by a public CUB API, but there is currently no
   // exposure of a partition with stencil and predicate (a `DevicePartition:FlaggedIf`)
 
-  using equality_op_t = cub::NullType;
-
   cudaStream_t stream = cuda_cub::stream(policy);
 
   std::size_t allocation_sizes[2] = {0, sizeof(OffsetT)};
   void* allocations[2]            = {nullptr, nullptr};
 
-  // Query algorithm memory requirements
+  // Query algorithm memory requirements. The partition is the lookahead one where the cooperative groups of libcu++ are
+  // enabled, see _CUB_HAS_SELECT_LOOKAHEAD, and the one based on decoupled look-back otherwise.
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+  cudaError_t status = cub::detail::select::lookahead::dispatch_partition(
+    nullptr, allocation_sizes[0], first, stencil, output, static_cast<OffsetT*>(nullptr), predicate, num_items, stream);
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
   cudaError_t status = cub::detail::select::dispatch<cub::SelectImpl::Partition>(
     nullptr,
     allocation_sizes[0],
@@ -79,9 +87,10 @@ template <typename Derived, typename InputIt, typename StencilIt, typename Outpu
     output,
     static_cast<OffsetT*>(nullptr),
     predicate,
-    equality_op_t{},
+    cub::NullType{},
     num_items,
     stream);
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
   if (CubDebug(status))
   {
     return status;
@@ -110,6 +119,10 @@ template <typename Derived, typename InputIt, typename StencilIt, typename Outpu
   OffsetT* d_num_selected_out = thrust::detail::aligned_reinterpret_cast<OffsetT*>(allocations[1]);
 
   // Run algorithm
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+  status = cub::detail::select::lookahead::dispatch_partition(
+    allocations[0], allocation_sizes[0], first, stencil, output, d_num_selected_out, predicate, num_items, stream);
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
   status = cub::detail::select::dispatch<cub::SelectImpl::Partition>(
     allocations[0],
     allocation_sizes[0],
@@ -118,9 +131,10 @@ template <typename Derived, typename InputIt, typename StencilIt, typename Outpu
     output,
     d_num_selected_out,
     predicate,
-    equality_op_t{},
+    cub::NullType{},
     num_items,
     stream);
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
   if (CubDebug(status))
   {
     return status;

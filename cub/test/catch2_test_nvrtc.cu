@@ -18,7 +18,9 @@ CUB_TEST_CASE("Test nvrtc", "[test][nvrtc]", CUB_SMALL)
 {
   nvrtcProgram prog{};
 
+  // The kernels of the lookahead select and partition need the cooperative groups of libcu++
   const char* src  = R"asdf(
+    #define _CCCL_ENABLE_GROUPS 1
     #include <cub/agent/agent_adjacent_difference.cuh>
     #include <cub/agent/agent_batch_memcpy.cuh>
     #include <cub/agent/agent_for.cuh>
@@ -66,6 +68,9 @@ CUB_TEST_CASE("Test nvrtc", "[test][nvrtc]", CUB_SMALL)
     #include <cub/device/dispatch/kernels/kernel_transform.cuh>
     #include <cub/device/dispatch/kernels/kernel_histogram.cuh>
     #include <cub/device/dispatch/kernels/kernel_segmented_sort.cuh>
+    #include <cub/device/dispatch/kernels/kernel_partition_lookahead.cuh>
+    #include <cub/device/dispatch/kernels/kernel_select_lookahead.cuh>
+    #include <cub/device/dispatch/kernels/kernel_three_way_partition_lookahead.cuh>
     #include <cub/iterator/arg_index_input_iterator.cuh>
     #include <cub/iterator/cache_modified_input_iterator.cuh>
     #include <cub/iterator/cache_modified_output_iterator.cuh>

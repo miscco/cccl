@@ -31,18 +31,114 @@
 #include <cub/detail/it_traits.cuh>
 #include <cub/detail/null_type.cuh>
 #include <cub/detail/policy_selector.cuh>
-#include <cub/device/dispatch/dispatch_select_if.cuh>
-#include <cub/device/dispatch/dispatch_three_way_partition.cuh>
+#include <cub/device/dispatch/dispatch_common.cuh>
+#include <cub/device/dispatch/tuning/tuning_select_if.cuh>
+#include <cub/device/dispatch/tuning/tuning_three_way_partition.cuh>
 #include <cub/util_namespace.cuh>
+
+#if _CUB_HAS_SELECT_LOOKAHEAD()
+#  include <cub/device/dispatch/dispatch_partition_lookahead.cuh>
+#  include <cub/device/dispatch/dispatch_three_way_partition_lookahead.cuh>
+#else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
+#  include <cub/device/dispatch/dispatch_select_if.cuh>
+#  include <cub/device/dispatch/dispatch_three_way_partition.cuh>
+#endif // !_CUB_HAS_SELECT_LOOKAHEAD()
 
 #include <cuda/__device/compute_capability.h>
 #include <cuda/__nvtx/nvtx.h>
 #include <cuda/std/__execution/env.h>
 #include <cuda/std/__type_traits/enable_if.h>
 #include <cuda/std/__type_traits/is_same.h>
+#include <cuda/std/__utility/forward.h>
 #include <cuda/std/cstdint>
 
 CUB_NAMESPACE_BEGIN
+
+#ifndef _CCCL_DOXYGEN_INVOKED // Do not document
+// DevicePartition runs the lookahead partitions where the cooperative groups of libcu++ are enabled, see
+// _CUB_HAS_SELECT_LOOKAHEAD, and the partitions based on decoupled look-back otherwise.
+namespace detail::select
+{
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+//! @brief The default tuning of a two-way algorithm of @ref DevicePartition.
+template <typename InputIteratorT, typename FlagsInputIteratorT, typename OutputIteratorT, typename OffsetT>
+using device_partition_policy_selector = partition_lookahead_policy_selector_from_types<it_value_t<InputIteratorT>>;
+
+//! @brief Dispatches a two-way algorithm of @ref DevicePartition.
+template <typename InputIteratorT,
+          typename FlagsInputIteratorT,
+          typename OutputIteratorT,
+          typename NumSelectedIteratorT,
+          typename SelectOpT,
+          typename OffsetT,
+          typename PolicySelector>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_device_partition(
+  void* d_temp_storage,
+  size_t& temp_storage_bytes,
+  InputIteratorT d_in,
+  FlagsInputIteratorT d_flags,
+  OutputIteratorT d_out,
+  NumSelectedIteratorT d_num_selected_out,
+  SelectOpT select_op,
+  NullType,
+  OffsetT num_items,
+  cudaStream_t stream,
+  PolicySelector policy_selector)
+{
+  return _CUB::detail::select::lookahead::dispatch_partition(
+    d_temp_storage,
+    temp_storage_bytes,
+    d_in,
+    d_flags,
+    d_out,
+    d_num_selected_out,
+    select_op,
+    num_items,
+    stream,
+    policy_selector);
+}
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
+//! @brief The default tuning of a two-way algorithm of @ref DevicePartition.
+template <typename InputIteratorT, typename FlagsInputIteratorT, typename OutputIteratorT, typename OffsetT>
+using device_partition_policy_selector =
+  policy_selector_from_types<InputIteratorT, FlagsInputIteratorT, OutputIteratorT, OffsetT, SelectImpl::Partition>;
+
+//! @brief Dispatches a two-way algorithm of @ref DevicePartition.
+template <typename... Args>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_device_partition(Args&&... args)
+{
+  return _CUB::detail::select::dispatch<SelectImpl::Partition>(::cuda::std::forward<Args>(args)...);
+}
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
+} // namespace detail::select
+
+namespace detail::three_way_partition
+{
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+//! @brief The default tuning of the three-way algorithm of @ref DevicePartition.
+template <typename InputT>
+using device_partition_policy_selector = lookahead_policy_selector_from_types<InputT>;
+
+//! @brief Dispatches the three-way algorithm of @ref DevicePartition.
+template <typename... Args>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_device_partition(Args&&... args)
+{
+  return _CUB::detail::select::lookahead::dispatch_three_way_partition(::cuda::std::forward<Args>(args)...);
+}
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
+//! @brief The default tuning of the three-way algorithm of @ref DevicePartition.
+template <typename InputT>
+using device_partition_policy_selector = policy_selector_from_types<InputT, per_partition_offset_t>;
+
+//! @brief Dispatches the three-way algorithm of @ref DevicePartition.
+template <typename... Args>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_device_partition(Args&&... args)
+{
+  return _CUB::detail::three_way_partition::dispatch(::cuda::std::forward<Args>(args)...);
+}
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
+} // namespace detail::three_way_partition
+#endif // _CCCL_DOXYGEN_INVOKED
 
 //! @rst
 //! DevicePartition provides device-wide, parallel operations for
@@ -102,6 +198,14 @@ CUB_NAMESPACE_BEGIN
 struct DevicePartition
 {
 #ifndef _CCCL_DOXYGEN_INVOKED // Do not document
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+  // The lookahead partition takes the PartitionPolicy of its policy selector as it is
+  template <typename PolicySelector>
+  using __policy_selector_adapter = PolicySelector;
+
+  template <typename DefaultPolicySelector>
+  using __default_partition_policy_selector = DefaultPolicySelector;
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
   // Several algorithms dispatch to DeviceSelect, but we want to have a dedicated PartitionPolicy, so we need to adapt
   // the policy selector to convert the tuning policy
   template <typename PolicySelector>
@@ -144,6 +248,7 @@ struct DevicePartition
          policy.lookback.lookback_delay}};
     }
   };
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
 #endif // _CCCL_DOXYGEN_INVOKED
 
   //! @rst
@@ -269,19 +374,20 @@ struct DevicePartition
       return error;
     }
 
-    // we can't use dispatch_with_env_and_tuning, since default_policy_selector uses SelectPolicy, not PartitionPolicy
+    // we can't use dispatch_with_env_and_tuning, since the default_policy_selector of the partition based on decoupled
+    // look-back uses SelectPolicy, not PartitionPolicy
     return _CUB::detail::dispatch_with_env(
       d_temp_storage,
       temp_storage_bytes,
       env,
       [&]([[maybe_unused]] auto tuning_env, void* storage, size_t& bytes, cudaStream_t stream) {
-        using default_policy_selector = detail::select::
-          policy_selector_from_types<InputIteratorT, FlagIterator, OutputIteratorT, offset_t, SelectImpl::Partition>;
+        using default_policy_selector =
+          detail::select::device_partition_policy_selector<InputIteratorT, FlagIterator, OutputIteratorT, offset_t>;
         using policy_selector_t =
           detail::policy_selector_from_tuning_env_t<decltype(tuning_env),
                                                     PartitionPolicy,
                                                     __default_partition_policy_selector<default_policy_selector>>;
-        return _CUB::detail::select::dispatch<SelectImpl::Partition>(
+        return _CUB::detail::select::dispatch_device_partition(
           storage,
           bytes,
           d_in,
@@ -392,16 +498,17 @@ struct DevicePartition
       return error;
     }
 
-    // we can't use dispatch_with_env_and_tuning, since default_policy_selector uses SelectPolicy, not PartitionPolicy
+    // we can't use dispatch_with_env_and_tuning, since the default_policy_selector of the partition based on decoupled
+    // look-back uses SelectPolicy, not PartitionPolicy
     return _CUB::detail::dispatch_with_env(
       env, [&]([[maybe_unused]] auto tuning_env, void* storage, size_t& bytes, cudaStream_t stream) {
-        using default_policy_selector = detail::select::
-          policy_selector_from_types<InputIteratorT, FlagIterator, OutputIteratorT, offset_t, SelectImpl::Partition>;
+        using default_policy_selector =
+          detail::select::device_partition_policy_selector<InputIteratorT, FlagIterator, OutputIteratorT, offset_t>;
         using policy_selector_t =
           detail::policy_selector_from_tuning_env_t<decltype(tuning_env),
                                                     PartitionPolicy,
                                                     __default_partition_policy_selector<default_policy_selector>>;
-        return _CUB::detail::select::dispatch<SelectImpl::Partition>(
+        return _CUB::detail::select::dispatch_device_partition(
           storage,
           bytes,
           d_in,
@@ -557,13 +664,13 @@ struct DevicePartition
       temp_storage_bytes,
       env,
       [&]([[maybe_unused]] auto tuning_env, void* storage, size_t& bytes, cudaStream_t stream) {
-        using default_policy_selector = detail::select::
-          policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, offset_t, SelectImpl::Partition>;
+        using default_policy_selector =
+          detail::select::device_partition_policy_selector<InputIteratorT, NullType*, OutputIteratorT, offset_t>;
         using policy_selector_t =
           detail::policy_selector_from_tuning_env_t<decltype(tuning_env),
                                                     PartitionPolicy,
                                                     __default_partition_policy_selector<default_policy_selector>>;
-        return _CUB::detail::select::dispatch<SelectImpl::Partition>(
+        return _CUB::detail::select::dispatch_device_partition(
           storage,
           bytes,
           d_in,
@@ -671,16 +778,17 @@ struct DevicePartition
       return error;
     }
 
-    // we can't use dispatch_with_env_and_tuning, since default_policy_selector uses SelectPolicy, not PartitionPolicy
+    // we can't use dispatch_with_env_and_tuning, since the default_policy_selector of the partition based on decoupled
+    // look-back uses SelectPolicy, not PartitionPolicy
     return _CUB::detail::dispatch_with_env(
       env, [&]([[maybe_unused]] auto tuning_env, void* storage, size_t& bytes, cudaStream_t stream) {
-        using default_policy_selector = detail::select::
-          policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, offset_t, SelectImpl::Partition>;
+        using default_policy_selector =
+          detail::select::device_partition_policy_selector<InputIteratorT, NullType*, OutputIteratorT, offset_t>;
         using policy_selector_t =
           detail::policy_selector_from_tuning_env_t<decltype(tuning_env),
                                                     PartitionPolicy,
                                                     __default_partition_policy_selector<default_policy_selector>>;
-        return _CUB::detail::select::dispatch<SelectImpl::Partition>(
+        return _CUB::detail::select::dispatch_device_partition(
           storage,
           bytes,
           d_in,
@@ -912,12 +1020,11 @@ struct DevicePartition
 
     using offset_t = typename choose_offset_t::type;
     using default_policy_selector =
-      detail::three_way_partition::policy_selector_from_types<detail::it_value_t<InputIteratorT>,
-                                                              detail::three_way_partition::per_partition_offset_t>;
+      detail::three_way_partition::device_partition_policy_selector<detail::it_value_t<InputIteratorT>>;
 
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::three_way_partition::dispatch(
+        return _CUB::detail::three_way_partition::dispatch_device_partition(
           storage,
           bytes,
           d_in,
@@ -1066,12 +1173,11 @@ struct DevicePartition
 
     using offset_t = typename choose_offset_t::type;
     using default_policy_selector =
-      detail::three_way_partition::policy_selector_from_types<detail::it_value_t<InputIteratorT>,
-                                                              detail::three_way_partition::per_partition_offset_t>;
+      detail::three_way_partition::device_partition_policy_selector<detail::it_value_t<InputIteratorT>>;
 
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::three_way_partition::dispatch(
+        return _CUB::detail::three_way_partition::dispatch_device_partition(
           storage,
           bytes,
           d_in,

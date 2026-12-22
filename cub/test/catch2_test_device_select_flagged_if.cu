@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
 // SPDX-License-Identifier: BSD-3
 
+// %PARAM% TEST_GROUPS groups 0:1
+#if TEST_GROUPS // DeviceSelect then runs its lookahead implementation
+#  define _CCCL_ENABLE_GROUPS 1
+#endif // TEST_GROUPS
+
 #include "insert_nested_NVTX_range_guard.h"
 
 #include <cub/detail/prefetch.cuh> // IWYU pragma: keep
@@ -353,6 +358,8 @@ CUB_TEST("DeviceSelect::FlaggedIf works in place with user provided memory and e
   test_with_custom_streams(test_flagged_if);
 }
 
+// The prefetches are a tuning of the implementation based on decoupled look-back
+#  if !_CUB_HAS_SELECT_LOOKAHEAD()
 template <cub::detail::LoadPrefetch Prefetch, cub::SelectImpl SelectionOpt>
 struct flagged_if_prefetch_policy_selector
 {
@@ -422,6 +429,7 @@ CUB_TEST("DeviceSelect::FlaggedIf works with explicit prefetch policies",
     REQUIRE(reference == out);
   }
 }
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
 #endif // TEST_LAUNCH == 0
 
 CUB_TEST("DeviceSelect::FlaggedIf works with iterators", "[device][select_if]", CUB_SMALL, all_types, flag_types)

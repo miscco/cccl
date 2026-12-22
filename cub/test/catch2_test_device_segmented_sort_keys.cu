@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2011-2024, NVIDIA CORPORATION. All rights reserved.
 // SPDX-License-Identifier: BSD-3
 
+// %PARAM% TEST_GROUPS groups 0:1
+#if TEST_GROUPS // DeviceSegmentedSort then partitions the segments with the lookahead implementation
+#  define _CCCL_ENABLE_GROUPS 1
+#endif // TEST_GROUPS
+
 #include "insert_nested_NVTX_range_guard.h"
 
 #include <cub/block/block_load.cuh> // IWYU pragma: keep

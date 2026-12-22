@@ -5,6 +5,11 @@
 struct stream_registry_factory_t;
 #define CUB_DETAIL_DEFAULT_KERNEL_LAUNCHER_FACTORY stream_registry_factory_t
 
+// %PARAM% TEST_GROUPS groups 0:1
+#if TEST_GROUPS // DeviceSelect then runs its lookahead implementation
+#  define _CCCL_ENABLE_GROUPS 1
+#endif // TEST_GROUPS
+
 #include "insert_nested_NVTX_range_guard.h"
 
 #include <cub/block/block_load.cuh> // IWYU pragma: keep
@@ -845,11 +850,25 @@ struct even_flag_t
   }
 };
 
+// The number of the compute warps of a block of the lookahead implementation that has `block_threads` threads: it also
+// has a load warp, a lookahead warp and, for bulk copies, a store warp
+[[maybe_unused]] _CCCL_HOST_DEVICE_API constexpr int
+lookahead_compute_warps(unsigned int block_threads, cub::SelectLookaheadCopy copy)
+{
+  return static_cast<int>(block_threads) / 32 - (copy == cub::SelectLookaheadCopy::bulk ? 3 : 2);
+}
+
 template <unsigned int BlockThreads>
 struct select_tuning
 {
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability) const -> cub::SelectPolicy
   {
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+    cub::SelectPolicy policy{};
+    policy.algorithm               = cub::SelectAlgorithm::lookahead;
+    policy.lookahead.compute_warps = lookahead_compute_warps(BlockThreads, policy.lookahead.copy);
+    return policy;
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
     return {cub::SelectAlgorithm::lookback,
             {static_cast<int>(BlockThreads),
              10,
@@ -857,11 +876,17 @@ struct select_tuning
              cub::LOAD_DEFAULT,
              cub::BLOCK_SCAN_WARP_SCANS,
              cub::LookbackDelayPolicy{cub::LookbackDelayAlgorithm::fixed_delay, 350, 450}}};
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
   }
 };
 
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+using block_sizes =
+  c2h::type_list<cuda::std::integral_constant<unsigned int, 128>, cuda::std::integral_constant<unsigned int, 192>>;
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
 using block_sizes =
   c2h::type_list<cuda::std::integral_constant<unsigned int, 64>, cuda::std::integral_constant<unsigned int, 128>>;
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
 
 CUB_TEST("DeviceSelect::If can be tuned", "[select][device]", CUB_SMALL, block_sizes)
 {
@@ -989,14 +1014,19 @@ struct select_tuning_transform
   _CCCL_HOST_DEVICE_API constexpr auto operator()(cuda::compute_capability, cub::SelectPolicy policy) const
     -> cub::SelectPolicy
   {
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+    policy.lookahead.compute_warps = lookahead_compute_warps(BlockThreads, policy.lookahead.copy);
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
     policy.lookback.threads_per_block = static_cast<int>(BlockThreads);
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
     return policy;
   }
 };
 
 CUB_TEST("DeviceSelect::If tuning can be modified", "[select][device]", CUB_SMALL)
 {
-  constexpr unsigned int target_block_size = 64; // must be different from any value we use in production
+  // must be different from any value we use in production
+  constexpr unsigned int target_block_size = _CUB_HAS_SELECT_LOOKAHEAD() ? 160 : 64;
   auto d_in                                = c2h::device_vector<int>{1, 2, 3, 4, 5, 6, 7, 8};
   auto d_out                               = c2h::device_vector<int>(8);
   auto d_num_selected                      = c2h::device_vector<unsigned int>(1, thrust::no_init);

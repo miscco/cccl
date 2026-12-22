@@ -42,6 +42,10 @@
 #include <cub/warp/warp_load.cuh>
 #include <cub/warp/warp_store.cuh>
 
+#if _CUB_HAS_SELECT_LOOKAHEAD()
+#  include <cub/device/dispatch/dispatch_three_way_partition_lookahead.cuh>
+#endif // _CUB_HAS_SELECT_LOOKAHEAD()
+
 #include <thrust/iterator/counting_iterator.h>
 
 #include <cuda/__cmath/ceil_div.h>
@@ -51,6 +55,7 @@
 #include <cuda/std/__iterator/reverse_iterator.h>
 #include <cuda/std/__limits/numeric_limits.h>
 #include <cuda/std/__type_traits/is_same.h>
+#include <cuda/std/__utility/forward.h>
 #include <cuda/std/climits>
 #include <cuda/std/cstdint>
 
@@ -980,6 +985,61 @@ private:
 
 namespace detail::segmented_sort
 {
+// The segments are partitioned by size with the lookahead three-way partition where the cooperative groups of libcu++
+// are enabled, see _CUB_HAS_SELECT_LOOKAHEAD, and with the one based on decoupled look-back otherwise.
+#if _CUB_HAS_SELECT_LOOKAHEAD()
+//! @brief The default tuning of the partition of the segments.
+using partition_policy_selector = three_way_partition::lookahead_policy_selector_from_types<local_segment_index_t>;
+
+//! @brief The default kernels of the partition of the segments.
+template <typename PartitionPolicySelector, typename OffsetT, typename BeginOffsetIteratorT, typename EndOffsetIteratorT>
+using partition_kernel_source = select::lookahead::three_way_partition_kernel_source_t<
+  PartitionPolicySelector,
+  THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>,
+  local_segment_index_t*,
+  local_segment_index_t*,
+  ::cuda::std::reverse_iterator<local_segment_index_t*>,
+  local_segment_index_t*,
+  LargeSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
+  SmallSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
+  choose_signed_offset<global_segment_offset_t>::type>;
+
+//! @brief Dispatches the partition of the segments.
+template <typename... Args>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_partition(Args&&... args)
+{
+  return _CUB::detail::select::lookahead::dispatch_three_way_partition(::cuda::std::forward<Args>(args)...);
+}
+#else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
+//! @brief The default tuning of the partition of the segments.
+using partition_policy_selector = three_way_partition::policy_selector_from_types<
+  cub::detail::it_value_t<THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>>,
+  three_way_partition::per_partition_offset_t>;
+
+//! @brief The default kernels of the partition of the segments.
+template <typename PartitionPolicySelector, typename OffsetT, typename BeginOffsetIteratorT, typename EndOffsetIteratorT>
+using partition_kernel_source = three_way_partition::DeviceThreeWayPartitionKernelSource<
+  PartitionPolicySelector,
+  THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>,
+  local_segment_index_t*,
+  local_segment_index_t*,
+  ::cuda::std::reverse_iterator<local_segment_index_t*>,
+  local_segment_index_t*,
+  three_way_partition::ScanTileStateT,
+  LargeSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
+  SmallSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
+  three_way_partition::per_partition_offset_t,
+  three_way_partition::streaming_context_t<global_segment_offset_t>,
+  choose_signed_offset<global_segment_offset_t>::type>;
+
+//! @brief Dispatches the partition of the segments.
+template <typename... Args>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_partition(Args&&... args)
+{
+  return _CUB::detail::three_way_partition::dispatch(::cuda::std::forward<Args>(args)...);
+}
+#endif // !_CUB_HAS_SELECT_LOOKAHEAD()
+
 template <typename LargeKernelT,
           typename SmallKernelT,
           typename KeyT,
@@ -1046,7 +1106,7 @@ CUB_RUNTIME_FUNCTION _CCCL_VISIBILITY_HIDDEN _CCCL_FORCEINLINE cudaError_t sort_
       return error;
     }
 
-    if (const auto error = _CUB::detail::three_way_partition::dispatch(
+    if (const auto error = _CUB::detail::segmented_sort::dispatch_partition(
           device_partition_temp_storage.get(),
           three_way_partition_temp_storage_bytes,
           THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>(0),
@@ -1249,22 +1309,9 @@ template <
   typename PolicySelector = policy_selector_from_types<KeyT, ValueT>,
   typename KernelSource =
     DeviceSegmentedSortKernelSource<PolicySelector, Order, KeyT, ValueT, BeginOffsetIteratorT, EndOffsetIteratorT, OffsetT>,
-  typename PartitionPolicySelector = detail::three_way_partition::policy_selector_from_types<
-    cub::detail::it_value_t<THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>>,
-    three_way_partition::per_partition_offset_t>,
-  typename PartitionKernelSource = detail::three_way_partition::DeviceThreeWayPartitionKernelSource<
-    PartitionPolicySelector,
-    THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>,
-    local_segment_index_t*,
-    local_segment_index_t*,
-    ::cuda::std::reverse_iterator<local_segment_index_t*>,
-    local_segment_index_t*,
-    three_way_partition::ScanTileStateT,
-    LargeSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
-    SmallSegmentsSelectorT<OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
-    three_way_partition::per_partition_offset_t,
-    three_way_partition::streaming_context_t<global_segment_offset_t>,
-    choose_signed_offset<global_segment_offset_t>::type>,
+  typename PartitionPolicySelector = partition_policy_selector,
+  typename PartitionKernelSource =
+    partition_kernel_source<PartitionPolicySelector, OffsetT, BeginOffsetIteratorT, EndOffsetIteratorT>,
   typename KernelLauncherFactory = CUB_DETAIL_DEFAULT_KERNEL_LAUNCHER_FACTORY>
 #if _CCCL_HAS_CONCEPTS()
   requires segmented_sort_policy_selector<PolicySelector>
@@ -1385,21 +1432,24 @@ CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE auto dispatch(
         return error;
       }
 
-      _CUB::detail::three_way_partition::dispatch(
-        nullptr,
-        three_way_partition_temp_storage_bytes,
-        THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>(0),
-        large_and_medium_segments_indices.get(),
-        small_segments_indices.get(),
-        medium_indices_iterator,
-        group_sizes.get(),
-        large_segments_selector,
-        small_segments_selector,
-        static_cast<ChooseOffsetT::type>(max_num_segments_per_invocation),
-        stream,
-        partition_policy_selector,
-        partition_kernel_source,
-        launcher_factory);
+      if (const auto error = _CUB::detail::segmented_sort::dispatch_partition(
+            nullptr,
+            three_way_partition_temp_storage_bytes,
+            THRUST_NS_QUALIFIER::counting_iterator<local_segment_index_t>(0),
+            large_and_medium_segments_indices.get(),
+            small_segments_indices.get(),
+            medium_indices_iterator,
+            group_sizes.get(),
+            large_segments_selector,
+            small_segments_selector,
+            static_cast<ChooseOffsetT::type>(max_num_segments_per_invocation),
+            stream,
+            partition_policy_selector,
+            partition_kernel_source,
+            launcher_factory))
+      {
+        return error;
+      }
 
       device_partition_temp_storage.grow(three_way_partition_temp_storage_bytes);
     }

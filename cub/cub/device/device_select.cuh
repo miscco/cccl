@@ -30,9 +30,16 @@
 #include <cub/detail/env_dispatch.cuh>
 #include <cub/detail/it_traits.cuh>
 #include <cub/detail/null_type.cuh>
-#include <cub/device/dispatch/dispatch_select_if.cuh>
+#include <cub/device/dispatch/dispatch_common.cuh>
 #include <cub/device/dispatch/dispatch_unique_by_key.cuh>
+#include <cub/device/dispatch/tuning/tuning_select_if.cuh>
 #include <cub/util_namespace.cuh>
+
+#if _CUB_HAS_SELECT_LOOKAHEAD()
+#  include <cub/device/dispatch/dispatch_select_lookahead.cuh>
+#else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
+#  include <cub/device/dispatch/dispatch_select_if.cuh>
+#endif // !_CUB_HAS_SELECT_LOOKAHEAD()
 
 #include <cuda/__execution/require.h>
 #include <cuda/__nvtx/nvtx.h>
@@ -43,9 +50,43 @@
 #include <cuda/std/__type_traits/is_convertible.h>
 #include <cuda/std/__type_traits/is_integral.h>
 #include <cuda/std/__type_traits/is_same.h>
+#include <cuda/std/__utility/forward.h>
 #include <cuda/std/cstdint>
 
 CUB_NAMESPACE_BEGIN
+
+#ifndef _CCCL_DOXYGEN_INVOKED // Do not document
+namespace detail::select
+{
+// DeviceSelect runs the lookahead select where the cooperative groups of libcu++ are enabled, see
+// _CUB_HAS_SELECT_LOOKAHEAD, and the select based on decoupled look-back otherwise.
+#  if _CUB_HAS_SELECT_LOOKAHEAD()
+//! @brief The default tuning of an algorithm of @ref DeviceSelect.
+template <typename InputIteratorT, typename FlagsInputIteratorT, typename OutputIteratorT, SelectImpl SelectionOpt>
+using device_select_policy_selector = lookahead_policy_selector_from_types<it_value_t<InputIteratorT>>;
+
+//! @brief Dispatches an algorithm of @ref DeviceSelect.
+template <SelectImpl SelectionOpt, typename... Args>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_device_select(Args&&... args)
+{
+  return _CUB::detail::select::lookahead::dispatch_select<SelectionOpt == SelectImpl::SelectPotentiallyInPlace>(
+    ::cuda::std::forward<Args>(args)...);
+}
+#  else // ^^^ _CUB_HAS_SELECT_LOOKAHEAD() ^^^ / vvv !_CUB_HAS_SELECT_LOOKAHEAD() vvv
+//! @brief The default tuning of an algorithm of @ref DeviceSelect.
+template <typename InputIteratorT, typename FlagsInputIteratorT, typename OutputIteratorT, SelectImpl SelectionOpt>
+using device_select_policy_selector =
+  policy_selector_from_types<InputIteratorT, FlagsInputIteratorT, OutputIteratorT, ::cuda::std::int64_t, SelectionOpt>;
+
+//! @brief Dispatches an algorithm of @ref DeviceSelect.
+template <SelectImpl SelectionOpt, typename... Args>
+CUB_RUNTIME_FUNCTION _CCCL_FORCEINLINE cudaError_t dispatch_device_select(Args&&... args)
+{
+  return _CUB::detail::select::dispatch<SelectionOpt>(::cuda::std::forward<Args>(args)...);
+}
+#  endif // !_CUB_HAS_SELECT_LOOKAHEAD()
+} // namespace detail::select
+#endif // _CCCL_DOXYGEN_INVOKED
 
 //! @rst
 //! DeviceSelect provides device-wide, parallel operations for compacting selected items from sequences of data items
@@ -211,11 +252,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::Flagged");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, FlagIterator, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, FlagIterator, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -309,11 +350,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::Flagged");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, FlagIterator, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, FlagIterator, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -399,15 +440,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::Flagged");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      FlagIterator,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, FlagIterator, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -503,11 +540,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::If");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, NullType*, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -592,15 +629,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::If");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      NullType*,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, NullType*, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -712,15 +745,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::Flagged");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      FlagIterator,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, FlagIterator, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -857,11 +886,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::If");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, NullType*, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -986,15 +1015,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::If");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      NullType*,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, NullType*, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -1108,11 +1133,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::FlaggedIf");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, FlagIterator, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, FlagIterator, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -1216,15 +1241,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::FlaggedIf");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      FlagIterator,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, FlagIterator, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -1331,11 +1352,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::FlaggedIf");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, FlagIterator, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, FlagIterator, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -1432,15 +1453,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::FlaggedIf");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      FlagIterator,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, FlagIterator, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -1530,11 +1547,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, NullType*, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -1631,11 +1648,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, NullType*, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -1710,15 +1727,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      NullType*,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, NullType*, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -1804,15 +1817,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE("cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      NullType*,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, NullType*, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -2164,11 +2173,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, NullType*, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -2284,11 +2293,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::
-      policy_selector_from_types<InputIteratorT, NullType*, OutputIteratorT, ::cuda::std::int64_t, SelectImpl::Select>;
+    using default_policy_selector =
+      detail::select::device_select_policy_selector<InputIteratorT, NullType*, OutputIteratorT, SelectImpl::Select>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::Select>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::Select>(
           storage,
           bytes,
           d_in,
@@ -2368,15 +2377,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      NullType*,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, NullType*, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
@@ -2470,15 +2475,11 @@ struct DeviceSelect
   {
     _CCCL_NVTX_RANGE_SCOPE_IF(d_temp_storage, "cub::DeviceSelect::Unique");
 
-    using default_policy_selector = detail::select::policy_selector_from_types<
-      IteratorT,
-      NullType*,
-      IteratorT,
-      ::cuda::std::int64_t,
-      SelectImpl::SelectPotentiallyInPlace>;
+    using default_policy_selector = detail::select::
+      device_select_policy_selector<IteratorT, NullType*, IteratorT, SelectImpl::SelectPotentiallyInPlace>;
     return _CUB::detail::dispatch_with_env_and_tuning<default_policy_selector>(
       d_temp_storage, temp_storage_bytes, env, [&](auto policy_selector, void* storage, size_t& bytes, auto stream) {
-        return _CUB::detail::select::dispatch<SelectImpl::SelectPotentiallyInPlace>(
+        return _CUB::detail::select::dispatch_device_select<SelectImpl::SelectPotentiallyInPlace>(
           storage,
           bytes,
           d_data,
