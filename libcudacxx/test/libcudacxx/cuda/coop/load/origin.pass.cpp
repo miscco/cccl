@@ -153,8 +153,8 @@ TEST_DEVICE_FUNC void test_type(const Group& block)
     inputs<T>[i] = static_cast<T>(i % 100);
   }
   block.sync();
-  auto automatic = cuda::std::execution::env{coop::access_width<16>};
-  auto scalar    = cuda::std::execution::env{coop::access_width<1>};
+  auto automatic = cuda::std::execution::env{coop::access_width<16>, coop::load_cache::evict_first};
+  auto scalar    = cuda::std::execution::env{coop::access_width<1>, coop::load_cache::evict_first};
   test_origin<T>(block, coop::blocked, automatic);
   test_origin<T>(block, coop::striped, automatic);
   test_origin<T>(block, coop::striped_vectors<2>, automatic);
@@ -183,6 +183,24 @@ TEST_DEVICE_FUNC void test()
   for (unsigned i = threadIdx.x; i < tile_size - 1; i += 128)
   {
     assert(outputs<int>[i] == inputs<int>[i]);
+  }
+
+  alignas(32) __shared__ int stage[tile_size];
+  for (unsigned i = threadIdx.x; i < tile_size; i += 128)
+  {
+    stage[i] = static_cast<int>(i);
+  }
+  block.sync();
+  coop::load(mapping,
+             coop::tile_origin(stage, 3),
+             items,
+             coop::full_tile,
+             -1,
+             cuda::std::execution::env{coop::load_cache::evict_first});
+  for (unsigned i = 0; i < 8; ++i)
+  {
+    auto index = mapping.index(i);
+    assert(items[i] == (index >= 3 ? static_cast<int>(index - 3) : -1));
   }
 }
 

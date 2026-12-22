@@ -164,7 +164,7 @@ template <typename _B8>
 _CCCL_DEVICE_API _B8 __u32_as_b8(uint32_t __u32)
 {
   static_assert(sizeof(_B8) == 1);
-  _B8 b8;
+  _B8 b8{};
   ::memcpy(&b8, &__u32, 1);
   return b8;
 }

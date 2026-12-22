@@ -158,6 +158,7 @@ TEST_DEVICE_FUNC void test()
   assignment_copy{}.check(thread, coop::element_aligned);
   assignment_copy{}.check(thread, coop::vector_aligned);
   assignment_copy{}.check(thread, cuda::std::execution::env{});
+  assignment_copy{}.check(thread, cuda::std::execution::env{coop::load_cache::evict_first});
 }
 
 int main(int, char**)

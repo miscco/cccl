@@ -134,15 +134,16 @@ __tile_vectors(_Tp* __ptr, ::cuda::std::size_t __position, const _Mapping& __map
   {
     if (__mapping.__has_items(__i, __i + __vec_size - 1, __valid))
     {
-      __op.template __vector<__vec_size, _Width>(__ptr, __i, __mapping.__vector_offset(__i) - __position);
+      __op.template __vector<_Options, __vec_size, _Width>(__ptr, __i, __mapping.__vector_offset(__i) - __position);
     }
   }
   return true;
 }
 
-// Visit complete vectors at the selected width, then handle the remaining items once for all widths. @c __first holds
-// the item at @c __position. The offset of an invalid item may wrap, but it is never used. A load passes its fill
-// value on to @c __item.
+// Visit complete vectors at the selected width, then handle the remaining items once for all widths. The members of
+// @c __op take the options of the transfer as their first template argument. @c __first holds the item at
+// @c __position. The offset of an invalid item may wrap, but it is never used. A load passes its fill value on to
+// @c __item.
 template <class _Options, class _It, class _Mapping, class _Valid, class _Op, class... _Fill>
 _CCCL_DEVICE_API _CCCL_FORCEINLINE void __tile_transfer(
   _It& __first,
@@ -191,11 +192,12 @@ _CCCL_DEVICE_API _CCCL_FORCEINLINE void __tile_transfer(
           _CCCL_PRAGMA_UNROLL_FULL()
           for (::cuda::std::size_t __i = 0; __i < _Np; __i += _VecSize)
           {
-            __op.__item(__first,
-                        __i + __j,
-                        __mapping.__vector_offset(__i) - __position + __j,
-                        __mapping.index(__i) == __start,
-                        __fill...);
+            __op.template __item<_Options>(
+              __first,
+              __i + __j,
+              __mapping.__vector_offset(__i) - __position + __j,
+              __mapping.index(__i) == __start,
+              __fill...);
           }
         }
         return;
@@ -215,7 +217,8 @@ _CCCL_DEVICE_API _CCCL_FORCEINLINE void __tile_transfer(
     _CCCL_PRAGMA_UNROLL_FULL()
     for (::cuda::std::size_t __j = 0; __j < _VecSize; ++__j)
     {
-      __op.__item(__first, __i + __j, __offset + __j, __mapping.__has_item(__i + __j, __valid), __fill...);
+      __op.template __item<_Options>(
+        __first, __i + __j, __offset + __j, __mapping.__has_item(__i + __j, __valid), __fill...);
     }
   }
 }
