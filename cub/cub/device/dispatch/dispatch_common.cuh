@@ -61,6 +61,20 @@ enum class select
 };
 } // namespace detail::topk
 
+namespace detail::select
+{
+//! @brief The outputs of a partition that writes the selected and the rejected items to separate sequences.
+template <typename SelectedOutputItT, typename RejectedOutputItT>
+struct partition_distinct_output_t
+{
+  using selected_iterator_t = SelectedOutputItT;
+  using rejected_iterator_t = RejectedOutputItT;
+
+  selected_iterator_t selected_it;
+  rejected_iterator_t rejected_it;
+};
+} // namespace detail::select
+
 namespace detail
 {
 struct use_default

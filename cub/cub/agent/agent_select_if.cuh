@@ -136,16 +136,6 @@ struct guarded_inequality_op
   }
 };
 
-template <typename SelectedOutputItT, typename RejectedOutputItT>
-struct partition_distinct_output_t
-{
-  using selected_iterator_t = SelectedOutputItT;
-  using rejected_iterator_t = RejectedOutputItT;
-
-  selected_iterator_t selected_it;
-  rejected_iterator_t rejected_it;
-};
-
 /**
  * @brief AgentSelectIf implements a stateful abstraction of CUDA thread blocks for participating in
  * device-wide selection

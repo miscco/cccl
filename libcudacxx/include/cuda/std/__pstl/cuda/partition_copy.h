@@ -30,8 +30,8 @@ _CCCL_DIAG_SUPPRESS_CLANG("-Wignored-attributes")
 _CCCL_DIAG_SUPPRESS_GCC("-Wattributes")
 _CCCL_DIAG_SUPPRESS_NVHPC(attribute_requires_external_linkage)
 
-#  include <cub/agent/agent_select_if.cuh>
 #  include <cub/device/device_partition.cuh>
+#  include <cub/device/dispatch/dispatch_common.cuh>
 #  include <cub/util_namespace.cuh>
 
 _CCCL_DIAG_POP
